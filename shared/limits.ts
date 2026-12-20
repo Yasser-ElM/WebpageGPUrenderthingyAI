@@ -1,0 +1,54 @@
+export const LIMITS = {
+  maxFrameChars: 16_384,        // any WebSocket message bigger than this closes the connection
+  maxMessages: 12,              // chat turns per request
+  maxPromptChars: 2_000,        // total characters across all turns
+  maxOutputTokens: 400,         // passed to the donor's model
+  maxOutputChars: 4_000,        // hard cap enforced by the coordinator
+  maxDeltaChars: 2_000,
+  perIpPerMin: 12,              // chat requests per IP per minute
+  perConnPerMin: 8,             // chat requests per connection per minute
+  maxInflightPerIp: 2,
+  maxWorkersPerIp: 4,
+  maxClientsPerIp: 6,
+  queueMax: 50,
+  queueTimeoutMs: 45_000,
+  jobTimeoutMs: 120_000,
+} as const;
+
+export class SlidingWindow {
+  private hits = new Map<string, number[]>();
+  constructor(private max: number, private windowMs: number) {}
+  /** Returns 0 and records the hit if allowed, otherwise ms until a slot frees. */
+  take(key: string, now: number): number {
+    const arr = (this.hits.get(key) ?? []).filter((t) => now - t < this.windowMs);
+    if (arr.length >= this.max) { this.hits.set(key, arr); return this.windowMs - (now - arr[0]); }
+    arr.push(now);
+    this.hits.set(key, arr);
+    return 0;
+  }
+  sweep(now: number): void {
+    for (const [k, a] of this.hits) {
+      const f = a.filter((t) => now - t < this.windowMs);
+      if (f.length) this.hits.set(k, f); else this.hits.delete(k);
+    }
+  }
+}
+
+export interface ChatTurn { role: "user" | "assistant"; content: string }
+
+/** Validates and normalizes untrusted client input. System messages are not allowed. */
+export function validateChat(m: unknown): { ok: true; messages: ChatTurn[] } | { ok: false; message: string } {
+  const msgs = (m as { messages?: unknown })?.messages;
+  if (!Array.isArray(msgs) || msgs.length === 0 || msgs.length > LIMITS.maxMessages) return { ok: false, message: "invalid messages" };
+  const out: ChatTurn[] = [];
+  let chars = 0;
+  for (const t of msgs) {
+    const role = (t as ChatTurn)?.role, content = (t as ChatTurn)?.content;
+    if ((role !== "user" && role !== "assistant") || typeof content !== "string" || !content.trim()) return { ok: false, message: "invalid message" };
+    chars += content.length;
+    out.push({ role, content });
+  }
+  if (chars > LIMITS.maxPromptChars) return { ok: false, message: `prompt too long (max ${LIMITS.maxPromptChars} characters)` };
+  if (out[out.length - 1].role !== "user") return { ok: false, message: "last message must be from user" };
+  return { ok: true, messages: out };
+}

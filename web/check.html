@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>WebGPU check</title>
+<body style="font:16px system-ui;max-width:640px;margin:2rem auto"><h2>WebGPU check</h2><pre id="o"></pre>
+<script type="module">
+const o = document.getElementById("o"), log = (s) => (o.textContent += s + "\n");
+log("Device memory (rounded, max 8): " + (navigator.deviceMemory ?? "unknown") + " GB");
+if (!navigator.gpu) log("WebGPU: NOT available");
+else {
+  const a = await navigator.gpu.requestAdapter();
+  if (!a) log("WebGPU: API exists but no GPU adapter");
+  else {
+    const i = a.info ?? {};
+    log("WebGPU: available. Adapter: " + [i.vendor, i.architecture, i.description].filter(Boolean).join(" / "));
+    log("maxBufferSize: " + (a.limits.maxBufferSize / 2**20 | 0) + " MB");
+    log("maxStorageBufferBindingSize: " + (a.limits.maxStorageBufferBindingSize / 2**20 | 0) + " MB");
+  }
+}
+</script>
