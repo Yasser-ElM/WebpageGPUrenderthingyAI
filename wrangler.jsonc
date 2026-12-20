@@ -1,0 +1,14 @@
+{
+  "name": "webgpu-gpu-share",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./web",
+    "binding": "ASSETS",
+    "run_worker_first": ["/ws", "/api/*"]
+  },
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "HubDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HubDO"] }],
+  "observability": { "enabled": false },
+  "vars": { "TURNSTILE_SITEKEY": "" }
+}

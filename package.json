@@ -1,0 +1,22 @@
+{
+  "name": "webgpu-gpu-share",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server/src/index.ts",
+    "dev:cf": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "tsx --test shared/hub.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit"
+  },
+  "dependencies": { "ws": "^8.18.0" },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260101.0",
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "wrangler": "^4.0.0"
+  }
+}
