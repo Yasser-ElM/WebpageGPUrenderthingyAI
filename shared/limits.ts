@@ -28,6 +28,15 @@ export function cleanName(v: unknown, fallback: string): string {
   return s || fallback;
 }
 
+/** What per-network limits count. One IPv6 customer has at least a /64, so its addresses count as one. */
+export function networkOf(ip: string): string {
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip); if (v4) return v4[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.toLowerCase().split("%")[0].split("::"), h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
+  const all = tail === undefined ? h : [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  return all.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
 export class SlidingWindow {
   private hits = new Map<string, number[]>();
   constructor(private max: number, private windowMs: number) {}

@@ -33,7 +33,7 @@ Your browser opens at `http://localhost:8080`: create a cluster and open its inv
 Accounts are optional and only exist on the public site. They live in the SQLite database built into the Cloudflare Durable Object, so there is no separate database to set up or pay for.
 - **Signing in** uses a passkey (face, fingerprint or PIN). There are no emails or passwords. A one-time account code is the way back in if the passkey is lost.
 - **Spending:** an answer from the community costs 1, 2 or 5 credits (small, medium, large). Everyone gets free credits each day: 10 per network without an account, 30 with one. Those are used first, and failed answers are refunded.
-- **Earning:** a signed-in device earns the same amount for each answer it gives to a different account on a different network.
+- **Earning:** a signed-in device earns the same amount for each answer it gives to a different account on a different network. New credits wait until the device gets a hidden test question right, and are lost if it gets one wrong. Failing 3 pauses sharing from the account for a day. An account can earn up to 200 a day.
 - Running a model on your own device, and private clusters, never use credits. Credits are not money.
 - Prices are in `shared/models.ts`, daily amounts in `shared/accounts.ts`. With `npm run dev`, accounts are kept in memory only.
 - Passkeys belong to the site's address. If the site moves to another domain, people sign in with their account code and add a new passkey.
@@ -67,7 +67,7 @@ and hundreds of connections, not for huge scale. Check Cloudflare's current free
 1. Cloudflare dashboard > Turnstile > Add widget, add your `workers.dev` hostname, get a **site key** and **secret key**.
 2. Put the site key in `wrangler.jsonc` under `vars.TURNSTILE_SITEKEY`.
 3. `npx wrangler secret put TURNSTILE_SECRET` and paste the secret.
-4. `npx wrangler deploy`. The chat page now requires the check; locally it is skipped.
+4. `npx wrangler deploy`. The chat page, new accounts and new clusters now require the check; locally it is skipped. Set both keys: with only the site key nothing is enforced, and with only the secret nobody gets in.
 
 ## Safety built in
 - Model output is rendered with `textContent` only (no HTML injection).
@@ -86,7 +86,7 @@ and hundreds of connections, not for huge scale. Check Cloudflare's current free
 - DeepSeek R1 7B needs about 5.1 GB of GPU memory. A 16 GB laptop with integrated graphics shares its RAM with the GPU, but a separate graphics card needs that much memory of its own.
 - DeepSeek thinks before it answers, and the thinking counts towards its 2,048-token limit. A hard question can use all of it up before the answer starts; the chat page says so when that happens.
 - A long DeepSeek answer keeps its donor busy for up to 5 minutes, and other requests for it wait at most 45 s.
-- Credits can be cheated for now: a device can return junk and still earn, and someone could use two accounts on two networks. Keep that in mind before making credits worth more.
+- Credit checks stop casual cheating, not a determined cheat (see `docs/THREAT_MODEL.md`). Keep that in mind before making credits worth more.
 - Tokens/sec shown to chat users is reported by the donor, so it is not trustworthy.
 
 ## Models (WebLLM ids, vram from WebLLM's own list)

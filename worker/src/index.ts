@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
-import { AccountLimits, Accounts, FREE_PER_DAY, handleAccount } from "../../shared/accounts.js";
+import { AccountLimits, Accounts, PUBLIC_CREDITS, handleAccount } from "../../shared/accounts.js";
 import { Hub } from "../../shared/hub.js";
-import { LIMITS, SlidingWindow } from "../../shared/limits.js";
+import { LIMITS, SlidingWindow, networkOf } from "../../shared/limits.js";
 import { MODELS } from "../../shared/models.js";
 import { handleOps } from "../../shared/ops.js";
 import { jsonLogger } from "../../shared/log.js";
@@ -29,7 +29,7 @@ export default {
     const main = () => env.HUB.getByName("main");       // the public network
     const room = (id: string) => env.HUB.getByName(`room:${id}`); // one Durable Object per private cluster
     if (url.pathname === "/api/config") {
-      return Response.json({ mode: "hosted", publicNetwork: true, models: MODELS, turnstileSiteKey: env.TURNSTILE_SITEKEY || null, limits: { maxPromptChars: LIMITS.maxPromptChars }, credits: FREE_PER_DAY }, { headers: { "cache-control": "no-store" } });
+      return Response.json({ mode: "hosted", publicNetwork: true, models: MODELS, turnstileSiteKey: env.TURNSTILE_SITEKEY || null, limits: { maxPromptChars: LIMITS.maxPromptChars }, credits: PUBLIC_CREDITS }, { headers: { "cache-control": "no-store" } });
     }
     if (url.pathname === "/healthz" || url.pathname === "/api/status" || url.pathname === "/metrics" || url.pathname === "/api/account" || url.pathname.startsWith("/api/account/")) {
       return main().fetch(request); // answered by the Durable Object, which owns the state
@@ -50,7 +50,7 @@ export default {
     }, {
       async create(name, turnstile) {
         if (env.TURNSTILE_SECRET && !(await verifyTurnstile(env.TURNSTILE_SECRET, typeof turnstile === "string" ? turnstile : undefined, ip).catch(() => false))) return { ok: false, code: "human_check" };
-        if (!(await main().takeRoomQuota(ip))) return { ok: false, code: "rate_limited" };
+        if (!(await main().takeRoomQuota(networkOf(ip)))) return { ok: false, code: "rate_limited" };
         const { record, key, ownerKey } = await newRoom(name);
         await room(record.id).createRoom(record);
         return { ok: true, id: record.id, name: record.name, key, ownerKey };
@@ -81,7 +81,7 @@ export class HubDO extends DurableObject<Env> {
     super(ctx, env);
     // Opened on first use, so private clusters never get account tables.
     const book = () => this.accounts();
-    this.hub = new Hub({ credits: { view: (p) => book().view(p), charge: (p, c) => book().charge(p, c), refund: (p, r) => book().refund(p, r), earn: (a, n) => book().earn(a, n) }, log: jsonLogger(), verifyHuman: env.TURNSTILE_SECRET ? (token, ip) => verifyTurnstile(env.TURNSTILE_SECRET!, token, ip) : undefined });
+    this.hub = new Hub({ credits: { view: (p) => book().view(p), charge: (p, c) => book().charge(p, c), refund: (p, r) => book().refund(p, r), earn: (h, a, n) => book().earn(h, a, n), blocked: (a) => book().blocked(a), verdict: (a, ok, n) => book().verdict(a, ok, n), forfeit: (a, n) => book().forfeit(a, n) }, log: jsonLogger(), verifyHuman: env.TURNSTILE_SECRET ? (token, ip) => verifyTurnstile(env.TURNSTILE_SECRET!, token, ip) : undefined });
     ctx.blockConcurrencyWhile(async () => {
       const rec = await ctx.storage.get<RoomRecord>("room");
       if (rec) this.room = this.open(rec);
@@ -118,6 +118,7 @@ export class HubDO extends DurableObject<Env> {
       const r = await handleAccount({
         method: request.method, pathname: url.pathname, origin: url.origin, originHeader: request.headers.get("Origin"), cookie: request.headers.get("Cookie"), contentType: request.headers.get("Content-Type"), ip,
         body: async () => { if (Number(request.headers.get("Content-Length") ?? Infinity) > LIMITS.maxFrameChars) throw new Error("too big"); return request.text(); },
+        verifyHuman: this.env.TURNSTILE_SECRET ? (token, from) => verifyTurnstile(this.env.TURNSTILE_SECRET!, token, from) : undefined,
       }, this.accounts(), this.accountLimits);
       return new Response(r.body, { status: r.status, headers: r.headers });
     }

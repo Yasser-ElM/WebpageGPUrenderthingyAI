@@ -13,7 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { WebSocketServer } from "ws";
-import { AccountLimits, Accounts, FREE_PER_DAY, handleAccount } from "../../shared/accounts.js";
+import { AccountLimits, Accounts, PUBLIC_CREDITS, handleAccount } from "../../shared/accounts.js";
 import { Hub } from "../../shared/hub.js";
 import { LIMITS } from "../../shared/limits.js";
 import { MODELS } from "../../shared/models.js";
@@ -64,7 +64,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   const url = new URL(req.url ?? "/", "http://x");
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
   const json = (o: unknown) => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
-  if (url.pathname === "/api/config") return json({ mode: SELF_HOST ? "self-host" : "hosted", publicNetwork: !SELF_HOST, models: MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars }, credits: accounts ? FREE_PER_DAY : null });
+  if (url.pathname === "/api/config") return json({ mode: SELF_HOST ? "self-host" : "hosted", publicNetwork: !SELF_HOST, models: MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars }, credits: accounts ? PUBLIC_CREDITS : null });
   if (SELF_HOST && url.pathname === "/healthz") return json({ ok: true, clusters: rooms.size, uptimeSeconds: Math.round(process.uptime()) });
   if (accounts && /^\/api\/account(\/|$)/.test(url.pathname)) {
     const a = await handleAccount({ method: req.method ?? "GET", pathname: url.pathname, origin: `http://${req.headers.host}`, originHeader: req.headers.origin ?? null, cookie: req.headers.cookie ?? null, contentType: req.headers["content-type"] ?? null, ip: ipOf(req), body: () => readBody(req) }, accounts, accountLimits);

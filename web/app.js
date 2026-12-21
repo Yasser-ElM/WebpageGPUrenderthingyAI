@@ -27,7 +27,7 @@ export function openSocket() {
   return new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${room ? `?room=${room.id}` : ""}`);
 }
 /** Errors that reconnecting cannot fix. */
-export const FATAL = new Set(["bad_key", "no_room", "no_public", "bad_model"]);
+export const FATAL = new Set(["bad_key", "no_room", "no_public", "bad_model", "paused"]);
 
 export async function api(path, { method = "GET", secret, body } = {}) {
   const r = await fetch("/api/rooms" + path, { method, cache: "no-store", headers: { ...(secret && { authorization: `Bearer ${secret}` }), ...(body && { "content-type": "application/json" }) }, body: body && JSON.stringify(body) });
@@ -83,6 +83,19 @@ export function showCredits({ name, balance, free }) {
   pill.replaceChildren(el("b", { textContent: name ?? "Sign in" }), el("span", { textContent: name ? `${balance} credits, ${free} free today` : `${free} free credits today` }));
 }
 me.then((m) => m && showCredits({ ...m.account, free: m.account?.free ?? m.free }));
+
+/**
+ * The Turnstile check, where the site has one. Returns a function that gives a fresh token each time it is
+ * called (tokens work once), or undefined straight away where there is no check.
+ */
+export function humanCheck(box) {
+  if (!cfg.turnstileSiteKey) return async () => undefined;
+  let give, next, id; const renew = () => { next = new Promise((r) => (give = r)); if (id !== undefined) turnstile.reset(id); };
+  renew();
+  window.onTurnstile = () => { id = turnstile.render(box, { sitekey: cfg.turnstileSiteKey, callback: (t) => give(t), "expired-callback": renew }); };
+  document.head.append(el("script", { src: "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstile&render=explicit", async: true }));
+  return async () => { const t = await next; renew(); return t; };
+}
 
 /** Two clicks instead of a confirm() box. */
 export function twoStep(button, sure, run) {

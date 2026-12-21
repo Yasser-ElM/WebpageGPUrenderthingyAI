@@ -14,7 +14,7 @@
 <p class="mute small">Only have one device? You don't need a cluster. In <a href="/">Chat</a>, choose "This device only".<span id="hostnote" hidden> You can also <a href="/host">run the whole server yourself</a>.</span></p>
 </main>
 <script type="module">
-import { $, api, cfg, el, forgetCluster, parseInvite, saveCluster, savedClusters } from "/app.js";
+import { $, api, cfg, el, forgetCluster, humanCheck, parseInvite, saveCluster, savedClusters } from "/app.js";
 $("hostnote").hidden = !cfg.publicNetwork;
 
 function list() {
@@ -27,11 +27,11 @@ function list() {
 }
 list();
 
-let token;
+const human = humanCheck($("turnstile"));
 $("create").onsubmit = async (e) => {
   e.preventDefault(); $("err").textContent = ""; $("go").disabled = true;
   try {
-    const c = await api("", { method: "POST", body: { name: $("name").value, turnstile: token } });
+    const c = await api("", { method: "POST", body: { name: $("name").value, turnstile: await human() } });
     saveCluster(c); location.href = `/cluster#${c.id}.${c.key}`;
   } catch (err) { $("err").textContent = err.message; $("go").disabled = false; }
 };
@@ -43,9 +43,4 @@ $("join").onsubmit = (e) => {
   let origin = location.origin; try { const u = new URL(text); if (u.protocol === "https:" || u.protocol === "http:") origin = u.origin; } catch { /* only the code was pasted */ }
   location.href = `${origin}/cluster${r.hash}`;
 };
-if (cfg.turnstileSiteKey) {
-  $("go").disabled = true;
-  window.onTurnstile = () => turnstile.render("#turnstile", { sitekey: cfg.turnstileSiteKey, callback: (t) => { token = t; $("go").disabled = false; } });
-  document.head.append(el("script", { src: "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstile&render=explicit", async: true }));
-}
 </script></body></html>

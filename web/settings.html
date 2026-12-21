@@ -8,6 +8,7 @@
 <p class="mute small">There is no email or password. Your computer makes a passkey, and you sign in with your face, fingerprint or PIN.</p>
 <form id="create"><div class="row"><input type="text" id="name" maxlength="40" placeholder="Pick a name" aria-label="Name" autocomplete="nickname"><button class="primary" id="go">Create account</button></div></form>
 <p class="actions" id="ways"><button id="signin">Sign in with a passkey</button> <button class="link" id="usecode">Use an account code</button> <button class="link" id="nokey">Create one without a passkey</button></p>
+<div id="turnstile"></div>
 <form id="codeform" hidden><div class="row"><input type="text" id="code" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" aria-label="Account code" autocomplete="off" spellcheck="false"><button>Sign in</button></div></form>
 </div>
 <div id="in" hidden>
@@ -35,7 +36,7 @@
 
 <footer id="more"></footer></main>
 <script type="module">
-import { $, accountApi, cfg, copy, el, me, prefs, setPref, showCredits, suggested, tierName, twoStep } from "/app.js";
+import { $, accountApi, cfg, copy, el, humanCheck, me, prefs, setPref, showCredits, suggested, tierName, twoStep } from "/app.js";
 import { checkDevice, library } from "/engine.js";
 import { createPasskey, usePasskey } from "/passkey.js";
 
@@ -69,10 +70,10 @@ const busy = (button, run) => async (e) => { e?.preventDefault(); $("err").textC
 function render(m) {
   $("acct").hidden = false; const a = m.account; $("in").hidden = !a; $("out").hidden = !!a;
   showCredits({ ...a, free: a?.free ?? m.free });
-  if (!a) return;
+  if (!a) { human ??= humanCheck($("turnstile")); return; }
   $("who").textContent = `Signed in as ${a.name}`;
-  $("tiles").replaceChildren(...[[a.balance, "credits"], [a.free, "free today"], [a.earned, "earned so far"], [a.spent, "spent so far"]].map(([v, l]) => el("div", { className: "tile" }, el("b", { textContent: v }), el("span", { textContent: l }))));
-  $("rules").textContent = `You get ${cfg.credits.account} free credits a day, and those are used first. An answer costs ${cfg.models.map((x) => `${x.credits} with ${x.label}`).join(", ")}. Your device earns the same for each answer it gives. Credits aren't money and can't be cashed out.`;
+  $("tiles").replaceChildren(...[[a.balance, "credits"], [a.pending, "waiting for a check"], [a.free, "free today"], [a.earned, "earned so far"], [a.spent, "spent so far"]].map(([v, l]) => el("div", { className: "tile" }, el("b", { textContent: v }), el("span", { textContent: l }))));
+  $("rules").textContent = `You get ${cfg.credits.account} free credits a day, and those are used first. An answer costs ${cfg.models.map((x) => `${x.credits} with ${x.label}`).join(", ")}. Your device earns the same for each answer it gives. Now and then a test question is mixed in, and new credits are added once your device gets one right, or lost if it gets one wrong. You can earn up to ${cfg.credits.earnPerDay} a day. Credits aren't money and can't be cashed out.${a.paused ? " Earning is paused for a day because this account's answers failed several checks." : ""}`;
   $("addkey").textContent = a.passkeys ? "Add another passkey" : "Add a passkey";
 }
 const refresh = async () => render(await accountApi());
@@ -80,9 +81,10 @@ const hasPasskeys = !!window.PublicKeyCredential;
 $("signin").hidden = $("addkey").hidden = !hasPasskeys;
 me.then((m) => m && render(m));
 
+let human; // set up only when the sign-up form is showing
 async function create(withKey) {
   const name = $("name").value.trim(); if (!name) { $("name").focus(); throw new Error("Pick a name first."); }
-  const { code } = await accountApi("/register", { method: "POST", body: { name, passkey: withKey ? await createPasskey(name) : undefined } });
+  const { code } = await accountApi("/register", { method: "POST", body: { name, passkey: withKey ? await createPasskey(name) : undefined, turnstile: await human() } });
   $("codetext").textContent = code; $("newcode").hidden = false; await refresh();
 }
 $("create").onsubmit = busy($("go"), () => create(hasPasskeys));

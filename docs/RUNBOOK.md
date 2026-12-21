@@ -69,7 +69,8 @@ Start with `/healthz` and `/api/status`, then pick the row that matches.
 1. `rate_limited` is the limits working: per IP 12 requests/min, 2 in flight, 6 chat tabs, 4 donor tabs. No action needed unless it hurts legitimate users behind shared IPs.
 2. Block at the edge: Cloudflare dashboard > Security > WAF > custom rule (IP, ASN or country) with action Block, or a rate-limiting rule on `/ws`.
 3. Turnstile not enforced? `curl /api/config`: `turnstileSiteKey` should not be null in production.
-4. Kill switch: `npx wrangler delete` removes the Worker entirely (redeploy later with CI). Less drastic: roll back to a version, or add a WAF rule that blocks `/ws`.
+4. Credit cheating: compare `gpushare_spot_checks_failed_total` with `_passed_total` on `/metrics`, and look for `spot_check` log lines with `pass: false`. If honest devices are failing, the questions in `shared/spotcheck.ts` are too hard for the model.
+5. Kill switch: `npx wrangler delete` removes the Worker entirely (redeploy later with CI). Less drastic: roll back to a version, or add a WAF rule that blocks `/ws`.
 
 **E. Memory or CPU concerns in the Durable Object**
 Rate limiter maps are swept every 5 s; queue is capped. If `clients_connected` is very large, check for connection leaks: `worker_left` and `job_done` logs should keep pace with joins. A restart (deploy) clears everything.

@@ -12,7 +12,7 @@
 <p id="note"></p><div id="turnstile"></div>
 </div></main>
 <script type="module">
-import { $, FATAL, blocked, cfg, el, me, openSocket, prefs, room, savedClusters, setPref, showCredits, suggested, tierName } from "/app.js";
+import { $, FATAL, blocked, cfg, el, humanCheck, me, openSocket, prefs, room, savedClusters, setPref, showCredits, suggested, tierName } from "/app.js";
 import { fitHistory, splitThinking } from "/lib.js";
 import * as engine from "/engine.js";
 if (!blocked()) {
@@ -100,7 +100,7 @@ const doneNote = (m) => (m.truncated ? "Stopped at the length limit" : m.cancell
 function connect() {
   fatal = false; ws = openSocket();
   ws.onopen = () => ws.send(JSON.stringify({ type: "hello", role: "client", turnstile: token, key: room?.key }));
-  ws.onclose = () => { ready = false; ws = null; online = {}; if (local()) return; if (current) fail("The connection dropped. Try again."); if (!fatal) { status("Reconnecting..."); setTimeout(() => { if (!ws && !local()) connect(); }, 3000); } paint(); };
+  ws.onclose = () => { ready = false; ws = null; online = {}; if (local()) return; if (current) fail("The connection dropped. Try again."); if (!fatal) { status("Reconnecting..."); setTimeout(() => { if (!ws && !local()) join(); }, 3000); } paint(); };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.type === "credits") showCredits({ name: account?.name, ...m });
@@ -114,12 +114,12 @@ function connect() {
     else if (m.type === "done") finish(doneNote(m), m);
   };
 }
-function join() {
-  if (!cfg.turnstileSiteKey || room || token) return connect(); // an invite key already proves access
-  if (window.onTurnstile) return;
-  window.onTurnstile = () => turnstile.render("#turnstile", { sitekey: cfg.turnstileSiteKey, callback: (t) => { token = t; $("turnstile").hidden = true; connect(); } });
-  document.head.append(el("script", { src: "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstile&render=explicit", async: true }));
-  status("Complete the check below to start.");
+let human;
+async function join() {
+  if (room) return connect(); // an invite key already proves access
+  human ??= humanCheck($("turnstile"));
+  if (cfg.turnstileSiteKey) status("Checking you're human...");
+  token = await human(); if (!ws && !local()) connect();
 }
 
 // ---- this device ----

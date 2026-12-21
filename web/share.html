@@ -42,7 +42,7 @@ if (room) {
 } else me.then((m) => {
   if (!m) return;
   account = m.account; $("earn").hidden = false;
-  $("earn").replaceChildren(...(account ? [`Signed in as ${account.name}. Each answer earns the credits shown below, when it goes to someone on another network.`] : [el("a", { href: "/settings", textContent: "Sign in" }), " first if you want to earn credits. You can also share without an account."]));
+  $("earn").replaceChildren(...(account ? [`Signed in as ${account.name}. Each answer earns the credits shown below, when it goes to someone on another network. Now and then a test question is mixed in, and new credits are added once this device gets one right. A wrong answer loses the ones still waiting.`] : [el("a", { href: "/settings", textContent: "Sign in" }), " first if you want to earn credits. You can also share without an account."]));
 });
 const log = (s) => { const l = $("log"); l.textContent += s + "\n"; l.scrollTop = l.scrollHeight; };
 for (const m of cfg.models) {
@@ -57,7 +57,7 @@ $("hint").textContent = (deviceMemory ? `This browser reports about ${deviceMemo
 const chosen = () => cfg.models.find((m) => m.id === document.querySelector("input[name=model]:checked").value);
 $("consent").onchange = () => ($("start").disabled = !$("consent").checked);
 
-let model, ws, running = false, wake, hb, reconnectTimer, served = 0, earned = 0, cancelled = new Set(), backoff = 1000;
+let model, ws, running = false, wake, hb, reconnectTimer, served = 0, added = 0, cancelled = new Set(), backoff = 1000;
 const lock = (on) => { $("start").hidden = on; $("stop").hidden = !on; $("models").disabled = $("device").disabled = $("consent").disabled = $("place").disabled = on; };
 const IDLE = "Sharing. Waiting for a chat to answer.";
 
@@ -81,7 +81,7 @@ function connect() {
 }
 async function onMessage(m) {
   if (m.type === "registered") $("state").textContent = IDLE;
-  else if (m.type === "credits") { earned += m.earned; $("earned").textContent = `. Credits earned: ${earned}`; showCredits({ name: account?.name, ...m }); }
+  else if (m.type === "credits") { added += m.released ?? 0; $("earned").textContent = `. Credits added: ${added}${m.pending ? `, waiting for a check: ${m.pending}` : ""}`; showCredits({ name: account?.name, ...m }); }
   else if (m.type === "error") { log(m.message); if (FATAL.has(m.code)) { await stop(); $("state").textContent = m.message; } }
   else if (m.type === "cancel") { cancelled.add(m.id); engine.interrupt(); }
   else if (m.type === "job") await runJob(m);

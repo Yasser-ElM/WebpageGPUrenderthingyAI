@@ -23,6 +23,7 @@ An invite is `<id>.<key>`. The id routes the connection (`/ws?room=<id>`) and is
 | `shared/hub.ts` | The coordinator (runtime independent, runs under Node `ws` and Durable Objects): connection state machine, queue, dispatch, failover, timeouts. |
 | `shared/rooms.ts` | Private clusters: keys, invite reset, deletion, expiry, and the `/api/rooms` routes used by both runtimes. |
 | `shared/balancer.ts` | Worker choice: lowest `(inflight + 1) x EWMA time-to-first-token`, skipping stale, saturated and already-failed workers. |
+| `shared/accounts.ts`, `shared/spotcheck.ts` | Accounts, credits and their daily caps; the hidden test questions that decide whether earned credits are released. |
 | `shared/limits.ts` | All limits plus input validation for untrusted chat requests. |
 | `shared/metrics.ts`, `shared/log.ts`, `shared/ops.ts` | Counters, latency histograms, rolling error rate, Prometheus text, JSON logger with redaction, ops endpoints. |
 | `server/src/index.ts` | Node server, same Hub: self-hosting (`npm start`), development, CI smoke test and load test. `store.ts` keeps clusters, `lan.ts` finds the LAN address and makes the HTTPS certificate. |

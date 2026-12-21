@@ -1,8 +1,9 @@
 import { HEARTBEAT_TIMEOUT_MS, isHealthy, pickWorker, updateLatency, type WorkerInfo } from "./balancer.js";
-import { LIMITS, SlidingWindow, cleanName, validateChat, type ChatTurn, type Limits } from "./limits.js";
+import { LIMITS, SlidingWindow, cleanName, networkOf, validateChat, type ChatTurn, type Limits } from "./limits.js";
 import { MODELS, MODEL_IDS, SYSTEM_PROMPT, type ModelInfo } from "./models.js";
 import { nullLogger, type LogFn } from "./log.js";
 import type { CreditView, Payer, Receipt } from "./accounts.js";
+import { spotCheck, type SpotCheck } from "./spotcheck.js";
 import { Metrics, toPrometheus } from "./metrics.js";
 
 /** Minimal transport so the same Hub runs under Node (ws) and Cloudflare Durable Objects. */
@@ -19,15 +20,22 @@ export interface HubOptions {
   /** Overrides for LIMITS. Private clusters raise the per-IP caps because a household or classroom shares one IP. */
   limits?: Partial<Limits>;
   /** Public network only: answers cost credits and earn them. */
-  credits?: { view(p: Payer): CreditView; charge(p: Payer, cost: number): Receipt | null; refund(p: Payer, r: Receipt): void; earn(account: string, amount: number): void };
+  credits?: { view(p: Payer): CreditView; charge(p: Payer, cost: number): Receipt | null; refund(p: Payer, r: Receipt): void; earn(helper: Payer, asker: Payer, amount: number): number; blocked(account: string): boolean; verdict(account: string, pass: boolean, amount: number): { released: number; strikes: number; blocked: boolean }; forfeit(account: string, amount: number): void };
+  /** Source of spot checks, replaceable in tests. */
+  spotCheck?: () => SpotCheck;
 }
 
 interface Peer {
-  id: string; conn: Conn; ip: string; account?: string;
+  id: string; conn: Conn; account?: string;
+  ip: string; address: string; // the network that limits count, and the exact address
   role: "new" | "verifying" | "worker" | "client" | "closed";
   worker?: WorkerEntry; client?: ClientEntry;
 }
-interface WorkerEntry extends WorkerInfo { peer: Peer; name: string; served: number }
+interface WorkerEntry extends WorkerInfo {
+  peer: Peer; name: string; served: number;
+  /** Paid answers until the next spot check, credits earned since the last one, and the check in progress. */
+  checkIn: number; unchecked: number; check?: { id: string; test: SpotCheck; text: string; timer: ReturnType<typeof setTimeout> };
+}
 interface ClientEntry { peer: Peer; job?: Job }
 interface Job {
   id: string; client: ClientEntry; model: string; messages: ChatTurn[];
@@ -59,7 +67,7 @@ export class Hub {
   private now(): number { return (this.opts.now ?? Date.now)(); }
 
   connect(conn: Conn, ip: string, account?: string): Session {
-    const peer: Peer = { id: crypto.randomUUID().slice(0, 8), conn, ip, account, role: "new" };
+    const peer: Peer = { id: crypto.randomUUID().slice(0, 8), conn, ip: networkOf(ip), address: ip, account, role: "new" };
     this.peers.add(peer);
     this.ensureSweeper();
     return {
@@ -147,10 +155,37 @@ export class Hub {
     if (!answered) book.refund(asker, r);
     else {
       const w = job.worker?.peer, amount = this.cost(job.model);
-      // No earning from yourself: another account, on another network.
-      if (w?.account && w.account !== asker.account && w.ip !== asker.ip) { book.earn(w.account, amount); this.sendCredits(w, { earned: amount }); }
+      const made = w ? book.earn(w, asker, amount) : 0;
+      if (made) { w!.worker!.checkIn--; w!.worker!.unchecked += made; this.sendCredits(w!); }
     }
     this.sendCredits(asker);
+  }
+  /** Give a signed-in device a question we know the answer to. It looks like any other job. */
+  private startCheck(w: WorkerEntry): void {
+    const test = (this.opts.spotCheck ?? spotCheck)(), id = crypto.randomUUID(), { thinks, maxOutputTokens, jobTimeoutMs } = this.outputLimits(w.model);
+    w.inflight++; w.check = { id, test, text: "", timer: setTimeout(() => this.endCheck(w, null), jobTimeoutMs) };
+    const ask = { role: "user", content: test.question };
+    this.send(w.peer, { type: "job", id, messages: thinks ? [ask] : [{ role: "system", content: SYSTEM_PROMPT }, ask], maxTokens: maxOutputTokens });
+  }
+  /** `reply` is null when there was none. That is no strike, but the credits stay pending until a check passes. */
+  private endCheck(w: WorkerEntry, reply: string | null): void {
+    const c = w.check!, account = w.peer.account!; clearTimeout(c.timer); w.check = undefined; w.inflight--;
+    if (reply === null) { w.checkIn = 1; this.send(w.peer, { type: "cancel", id: c.id }); this.metrics.inc("spot_checks_missed"); }
+    else {
+      const book = this.opts.credits!, pass = c.test.passes(reply);
+      // A pass vouches for this device, and for credits left by tabs that have since closed, but not for other open tabs.
+      let others = 0; for (const x of this.workers.values()) if (x !== w && x.peer.account === account) others += x.unchecked;
+      const v = book.verdict(account, pass, pass ? (book.view(w.peer).pending ?? 0) - others : w.unchecked); w.unchecked = 0;
+      this.metrics.inc(pass ? "spot_checks_passed" : "spot_checks_failed"); this.log(pass ? "info" : "warn", "spot_check", { worker: w.id, model: w.model, pass, strikes: v.strikes });
+      w.checkIn = pass ? 2 + Math.floor(Math.random() * 7) : 1; // unpredictable, about one in five
+      this.sendCredits(w.peer, { released: v.released });
+      if (v.blocked) for (const x of [...this.workers.values()]) if (x.peer.account === account) this.refuseBlocked(x.peer);
+    }
+    this.dispatch();
+  }
+  private refuseBlocked(peer: Peer): void {
+    this.send(peer, { type: "error", code: "paused", message: "This device's answers failed several checks, so sharing from this account is paused for a day. A smaller model may work better." });
+    this.drop(peer, 1008, "paused");
   }
   private reportError(job: Job, code: string, message: string): void {
     this.settle(job, false);
@@ -202,7 +237,11 @@ export class Hub {
     if (m.role === "worker") {
       if (typeof m.model !== "string" || !MODEL_IDS.has(m.model)) { this.send(peer, { type: "error", code: "bad_model", message: "Unknown model" }); return this.drop(peer, 1008, "bad model"); }
       if (this.count(this.workers.values(), peer.ip) >= this.lim.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "Too many sharing tabs from your network" }); return this.drop(peer, 1008, "too many workers"); }
-      const w: WorkerEntry = { id: peer.id, model: m.model, inflight: 0, maxConcurrent: 1, latencyMs: 1000, lastSeen: this.now(), peer, name: cleanName(m.name, "Unnamed device"), served: 0 };
+      if (peer.account) {
+        if (this.opts.credits?.blocked(peer.account)) return this.refuseBlocked(peer);
+        if ([...this.workers.values()].filter((x) => x.peer.account === peer.account).length >= this.lim.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "This account is already sharing from its maximum number of tabs" }); return this.drop(peer, 1008, "too many workers"); }
+      }
+      const w: WorkerEntry = { id: peer.id, model: m.model, inflight: 0, maxConcurrent: 1, latencyMs: 1000, lastSeen: this.now(), peer, name: cleanName(m.name, "Unnamed device"), served: 0, checkIn: 1, unchecked: 0 };
       peer.role = "worker"; peer.worker = w; this.workers.set(w.id, w);
       this.metrics.inc("workers_registered"); this.log("info", "worker_joined", { worker: w.id, model: w.model });
       this.send(peer, { type: "registered", id: w.id });
@@ -211,7 +250,7 @@ export class Hub {
       if (this.count(this.clients, peer.ip) >= this.lim.maxClientsPerIp) { this.send(peer, { type: "error", code: "too_many_clients", message: "Too many chat tabs from your network" }); return this.drop(peer, 1008, "too many clients"); }
       if (this.opts.verifyHuman) {
         peer.role = "verifying";
-        const ok = await this.opts.verifyHuman(typeof m.turnstile === "string" ? m.turnstile : undefined, peer.ip).catch(() => false);
+        const ok = await this.opts.verifyHuman(typeof m.turnstile === "string" ? m.turnstile : undefined, peer.address).catch(() => false);
         if ((peer.role as string) === "closed") return;
         if (!ok) { this.send(peer, { type: "error", code: "human_check", message: "Human check failed. Reload the page." }); return this.drop(peer, 1008, "human check"); }
       }
@@ -237,10 +276,10 @@ export class Hub {
     const v = validateChat(m);
     if (!v.ok) return err("bad_request", v.message);
     const now = this.now();
-    const wait = this.ipLimiter.take(peer.ip, now) || this.connLimiter.take(peer.id, now);
+    const wait = this.ipLimiter.take(peer.ip, now) || (peer.account ? this.ipLimiter.take(`account ${peer.account}`, now) : 0) || this.connLimiter.take(peer.id, now);
     if (wait) return err("rate_limited", "Slow down a little.", { retryAfterMs: wait });
     let inflight = 0;
-    for (const cl of this.clients) if (cl.peer.ip === peer.ip && cl.job) inflight++;
+    for (const cl of this.clients) if ((cl.peer.ip === peer.ip || (peer.account && cl.peer.account === peer.account)) && cl.job) inflight++;
     if (inflight >= this.lim.maxInflightPerIp) return err("rate_limited", "Too many requests in progress.");
     if (![...this.workers.values()].some((w) => w.model === m.model && isHealthy(w, now))) return err("no_workers", "Nobody is sharing this model right now.");
     if (this.queue.length >= this.lim.queueMax) return err("busy", "The queue is full. Try again soon.");
@@ -281,6 +320,13 @@ export class Hub {
     w.lastSeen = this.now();
     if (m.type === "heartbeat") return;
     if (typeof m.id !== "string") return;
+    const check = w.check;
+    if (check && check.id === m.id) {
+      if (m.type === "delta" && typeof m.text === "string") check.text = (check.text + m.text).slice(0, this.outputLimits(w.model).maxOutputChars);
+      else if (m.type === "done") this.endCheck(w, check.text);
+      else if (m.type === "error") this.endCheck(w, null);
+      return;
+    }
     const job = this.jobs.get(m.id);
     if (!job || job.worker !== w) return;
     if (m.type === "delta") {
@@ -317,12 +363,13 @@ export class Hub {
     this.dispatch();
   }
   private complete(job: Job, extra: { tokensPerSec?: number; truncated?: boolean }): void {
-    const now = this.now(), wid = job.worker?.id;
+    const now = this.now(), wid = job.worker?.id, w = job.worker;
     this.settle(job);
     this.metrics.e2e.observe(now - job.queuedAt); this.metrics.recordSuccess();
     if (job.worker) job.worker.served++;
     if (extra.truncated) this.metrics.inc("chat_truncated");
     this.log("info", "job_done", { job: job.id, worker: wid, model: job.model, ttftMs: job.firstAt ? job.firstAt - job.dispatchedAt : null, totalMs: now - job.queuedAt, chars: job.chars, attempts: job.attempts, ...extra });
+    if (w && w.checkIn <= 0 && !w.check) this.startCheck(w); // before finish(), which hands out the next real job
     this.finish(job); this.send(job.client.peer, { type: "done", ...extra });
   }
   private failJob(job: Job, code: string, message: string): void {
@@ -363,6 +410,7 @@ export class Hub {
     const role = peer.role; peer.role = "closed"; this.peers.delete(peer);
     if (role === "worker" && peer.worker) {
       const w = peer.worker; this.workers.delete(w.id);
+      if (w.check) { clearTimeout(w.check.timer); this.opts.credits?.forfeit(peer.account!, w.unchecked); } // leaving mid-check is not a way to keep them
       this.metrics.inc("workers_lost"); this.log("info", "worker_left", { worker: w.id, model: w.model, inflight: w.inflight });
       for (const j of [...this.jobs.values()]) {
         if (j.worker !== w) continue;
