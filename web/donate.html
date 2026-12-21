@@ -12,14 +12,15 @@
 <label><input type="checkbox" id="consent"> <span id="agree">I understand and want to donate my GPU.</span></label>
 </div>
 <p id="namerow" hidden><label>Device name <input type="text" id="device" maxlength="40" autocomplete="off"></label></p>
-<p><label>Model <select id="model"></select></label>
-<span id="hint" class="mute small"></span></p>
+<fieldset id="models"><legend>Which model should this device run?</legend>
+<div class="opts" id="opts"></div>
+<p id="hint" class="mute small"></p></fieldset>
 <p><button class="primary" id="start" disabled>Start sharing</button> <button id="stop" disabled>Stop</button> <span id="state"></span></p>
 <div id="log" aria-live="polite"></div>
 <p style="font-size:.9rem">Jobs served: <span id="jobs">0</span></p>
 <footer><a href="/privacy">Privacy &amp; terms</a></footer></main>
 <script type="module">
-import { $, FATAL, blocked, cfg, openSocket, room, savedClusters } from "/app.js";
+import { $, FATAL, blocked, cfg, deviceMemory, el, openSocket, room, savedClusters, suggested, tierName } from "/app.js";
 if (!blocked()) {
 const WEBLLM = "https://esm.run/@mlc-ai/web-llm@0.2.89"; // pinned version
 const mock = new URLSearchParams(location.search).has("mock"); // ?mock=1: test the network without loading a model
@@ -34,19 +35,24 @@ if (room) {
   try { $("device").value = localStorage.getItem("gpushare.device") ?? guess; $("device").onchange = () => localStorage.setItem("gpushare.device", $("device").value); } catch { $("device").value ||= guess; }
 }
 const log = (s) => { const l = $("log"); l.textContent += s + "\n"; l.scrollTop = l.scrollHeight; };
-const mem = navigator.deviceMemory ?? 4; // coarse hint, max 8
-let webllm = null, available = new Set(cfg.models.map((m) => m.id));
-const fits = (m) => (m.tier === "small") || (m.tier === "medium" && mem >= 4) || (m.tier === "large" && mem >= 8);
-for (const m of cfg.models) { const o = document.createElement("option"); o.value = m.id; o.textContent = `${m.label} (~${(m.vramMB / 1000).toFixed(1)} GB GPU memory)${fits(m) ? "" : " - may not fit this device"}`; $("model").append(o); }
-$("model").value = cfg.models[0].id; // smallest model by default
-$("hint").textContent = " Pick the largest your GPU can hold; small is safest.";
+let webllm = null;
+for (const m of cfg.models) {
+  const pick = el("input", { type: "radio", name: "model", value: m.id, checked: m === suggested });
+  $("opts").append(el("label", { className: "opt" }, pick, el("span", {},
+    el("strong", { textContent: `${tierName(m)}: ${m.label}` }), ...(m === suggested ? [" ", el("span", { className: "badge ok", textContent: "Suggested" })] : []),
+    el("span", { className: "line", textContent: m.about }),
+    el("span", { className: "line mute small", textContent: `For ${m.ramGB} GB of RAM or more. Uses about ${(m.vramMB / 1000).toFixed(1)} GB of GPU memory. ${m.downloadGB} GB download, first time only.` }))));
+}
+$("hint").textContent = (deviceMemory ? `This browser reports about ${deviceMemory} GB of RAM. ` : "This browser does not say how much RAM the device has, so the smallest is suggested. ")
+  + (deviceMemory === 8 ? "Some browsers never report more than 8, so choose Large if you know you have 16. " : "") + "You can choose any option. If one fails to load, pick a smaller one.";
+const chosen = () => cfg.models.find((m) => m.id === document.querySelector("input[name=model]:checked").value);
 $("consent").onchange = () => ($("start").disabled = !$("consent").checked);
 
-let engine, ws, running = false, wake, hb, reconnectTimer, served = 0, cancelled = new Set(), backoff = 1000;
+let engine, model, ws, running = false, wake, hb, reconnectTimer, served = 0, cancelled = new Set(), backoff = 1000;
 
 async function start() {
-  running = true; $("start").disabled = true; $("stop").disabled = false; $("model").disabled = $("device").disabled = true; $("consent").disabled = true;
-  const model = $("model").value;
+  running = true; $("start").disabled = true; $("stop").disabled = false; $("models").disabled = $("device").disabled = true; $("consent").disabled = true;
+  model = chosen();
   try {
     if (!mock) {
       if (!navigator.gpu) throw new Error(isSecureContext ? "This browser has no WebGPU. Use a recent desktop Chrome or Edge." : "Browsers only allow GPU access over https:// or on localhost. Open the https:// invite link instead.");
@@ -54,20 +60,20 @@ async function start() {
       if (!adapter) throw new Error("No GPU adapter available.");
       log("Loading WebLLM...");
       webllm = await import(WEBLLM);
-      if (!webllm.prebuiltAppConfig.model_list.some((m) => m.model_id === model)) throw new Error("This model is not in the installed WebLLM version.");
+      if (!webllm.prebuiltAppConfig.model_list.some((m) => m.model_id === model.id)) throw new Error("This model is not in the installed WebLLM version.");
       log("Loading model (first time downloads it; cached after that)...");
-      engine = await webllm.CreateMLCEngine(model, { initProgressCallback: (p) => { $("state").textContent = p.text.slice(0, 80); } });
+      engine = await webllm.CreateMLCEngine(model.id, { initProgressCallback: (p) => { $("state").textContent = p.text.slice(0, 80); } });
       if (!running) { await engine.unload(); return; }
     }
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
-    connect(model);
-  } catch (err) { log("Error: " + (err?.message ?? err)); await stop(); }
+    connect();
+  } catch (err) { log("Error: " + (err?.message ?? err) + (webllm && model.tier !== "small" ? "\nThis option may be too big for this device. Try a smaller one." : "")); await stop(); }
 }
 
-function connect(model) {
+function connect() {
   ws = openSocket();
-  ws.onopen = () => { backoff = 1000; ws.send(JSON.stringify({ type: "hello", role: "worker", model, key: room?.key, name: room ? $("device").value : undefined })); hb = setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ type: "heartbeat" })), 5000); };
-  ws.onclose = () => { clearInterval(hb); if (running) { $("state").textContent = "Reconnecting..."; reconnectTimer = setTimeout(() => connect(model), backoff = Math.min(backoff * 2, 30000)); } };
+  ws.onopen = () => { backoff = 1000; ws.send(JSON.stringify({ type: "hello", role: "worker", model: model.id, key: room?.key, name: room ? $("device").value : undefined })); hb = setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ type: "heartbeat" })), 5000); };
+  ws.onclose = () => { clearInterval(hb); if (running) { $("state").textContent = "Reconnecting..."; reconnectTimer = setTimeout(connect, backoff = Math.min(backoff * 2, 30000)); } };
   ws.onmessage = (e) => onMessage(JSON.parse(e.data));
 }
 
@@ -82,19 +88,20 @@ async function runJob(m) {
   $("state").textContent = "Working on a request...";
   const send = (o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
   try {
-    const t0 = performance.now(); let n = 0;
+    const t0 = performance.now(); let n = 0, truncated;
     if (mock) {
-      for (const w of "mock reply from a donor tab".split(" ")) { if (cancelled.has(m.id)) break; await new Promise((r) => setTimeout(r, 150)); n++; send({ type: "delta", id: m.id, text: w + " " }); }
+      for (const w of ((model.thinks ? "<think> mock thinking </think> " : "") + "mock reply from a donor tab").split(" ")) { if (cancelled.has(m.id)) break; await new Promise((r) => setTimeout(r, 150)); n++; send({ type: "delta", id: m.id, text: w + " " }); }
     } else {
-      const stream = await engine.chat.completions.create({ messages: m.messages, stream: true, max_tokens: Math.min(m.maxTokens ?? 400, 400), temperature: 0.7 });
+      const stream = await engine.chat.completions.create({ messages: m.messages, stream: true, max_tokens: Math.min(m.maxTokens ?? 400, model.maxOutputTokens ?? 400), temperature: model.thinks ? 0.6 : 0.7, ...(!model.thinks && { extra_body: { enable_thinking: false } }) });
       for await (const c of stream) {
         if (cancelled.has(m.id)) break;
+        if (c.choices[0]?.finish_reason === "length") truncated = true;
         const text = c.choices[0]?.delta?.content ?? "";
         if (text) { n++; send({ type: "delta", id: m.id, text }); }
       }
       await engine.resetChat();
     }
-    send({ type: "done", id: m.id, tokensPerSec: n / Math.max(0.001, (performance.now() - t0) / 1000) });
+    send({ type: "done", id: m.id, truncated, tokensPerSec: n / Math.max(0.001, (performance.now() - t0) / 1000) });
     $("jobs").textContent = ++served;
   } catch (err) { send({ type: "error", id: m.id }); log("Job failed: " + (err?.message ?? err)); }
   cancelled.delete(m.id);
@@ -107,7 +114,7 @@ async function stop() {
   try { await engine?.unload(); } catch {}
   engine = undefined;
   try { await wake?.release(); } catch {}
-  $("state").textContent = "Stopped."; $("stop").disabled = true; $("model").disabled = $("device").disabled = false; $("consent").disabled = false; $("start").disabled = !$("consent").checked;
+  $("state").textContent = "Stopped."; $("stop").disabled = true; $("models").disabled = $("device").disabled = false; $("consent").disabled = false; $("start").disabled = !$("consent").checked;
 }
 $("start").onclick = start; $("stop").onclick = stop;
 addEventListener("pagehide", () => { try { ws?.close(1000); } catch {} });

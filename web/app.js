@@ -1,4 +1,5 @@
 // Shared by every page: which cluster we are in, navigation, and saved clusters.
+import { suggestTier } from "/lib.js";
 export const $ = (id) => document.getElementById(id);
 
 // Invite links look like https://site/cluster#<id>.<key>. The part after # is never sent to the
@@ -15,6 +16,11 @@ export const badLink = !!raw && !room;
 addEventListener("hashchange", () => location.reload()); // another invite pasted into the same tab
 
 export const cfg = await (await fetch("/api/config")).json();
+
+// ---- which model option suits this device ----
+export const deviceMemory = navigator.deviceMemory;
+export const suggested = cfg.models.find((m) => m.tier === suggestTier(deviceMemory, navigator.userAgentData?.mobile || /Android|iPhone|iPad/.test(navigator.userAgent)));
+export const tierName = (m) => m.tier[0].toUpperCase() + m.tier.slice(1);
 
 export function openSocket() {
   return new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${room ? `?room=${room.id}` : ""}`);

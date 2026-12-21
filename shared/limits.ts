@@ -2,7 +2,7 @@ export const LIMITS = {
   maxFrameChars: 16_384,        // any WebSocket message bigger than this closes the connection
   maxMessages: 12,              // chat turns per request
   maxPromptChars: 2_000,        // total characters across all turns
-  maxOutputTokens: 400,         // passed to the donor's model
+  maxOutputTokens: 400,         // passed to the donor's model; models.ts can raise this, maxOutputChars and jobTimeoutMs per model
   maxOutputChars: 4_000,        // hard cap enforced by the coordinator
   maxDeltaChars: 2_000,
   perIpPerMin: 12,              // chat requests per IP per minute

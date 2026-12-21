@@ -1,6 +1,6 @@
 import { HEARTBEAT_TIMEOUT_MS, isHealthy, pickWorker, updateLatency, type WorkerInfo } from "./balancer.js";
 import { LIMITS, SlidingWindow, cleanName, validateChat, type ChatTurn, type Limits } from "./limits.js";
-import { MODELS, MODEL_IDS, SYSTEM_PROMPT } from "./models.js";
+import { MODELS, MODEL_IDS, SYSTEM_PROMPT, type ModelInfo } from "./models.js";
 import { nullLogger, type LogFn } from "./log.js";
 import { Metrics, toPrometheus } from "./metrics.js";
 
@@ -152,6 +152,11 @@ export class Hub {
     const s = this.stats();
     for (const c of this.clients) this.send(c.peer, s);
   }
+  /** A model's own output limits where it has them, otherwise the defaults. */
+  private outputLimits(model: string): Pick<Limits, "maxOutputTokens" | "maxOutputChars" | "jobTimeoutMs"> & Pick<ModelInfo, "thinks"> {
+    const m = MODELS.find((x) => x.id === model);
+    return { thinks: m?.thinks, maxOutputTokens: m?.maxOutputTokens ?? this.lim.maxOutputTokens, maxOutputChars: m?.maxOutputChars ?? this.lim.maxOutputChars, jobTimeoutMs: m?.jobTimeoutMs ?? this.lim.jobTimeoutMs };
+  }
   private count(set: Iterable<{ peer: Peer }>, ip: string): number {
     let n = 0; for (const e of set) if (e.peer.ip === ip) n++; return n;
   }
@@ -241,7 +246,9 @@ export class Hub {
       // Stuck-worker guard: a donor that never produces a first token is retried elsewhere.
       j.timer = setTimeout(() => this.retryOrFail(j, "timeout", "The donor took too long."), this.lim.firstTokenTimeoutMs);
       this.log("info", "job_dispatched", { job: j.id, worker: w.id, model: j.model, queueWaitMs: now - j.queuedAt, attempt: j.attempts });
-      this.send(w.peer, { type: "job", id: j.id, messages: [{ role: "system", content: SYSTEM_PROMPT }, ...j.messages], maxTokens: this.lim.maxOutputTokens });
+      const { thinks, maxOutputTokens } = this.outputLimits(j.model);
+      // DeepSeek's model card says not to use a system prompt with R1 models.
+      this.send(w.peer, { type: "job", id: j.id, messages: thinks ? j.messages : [{ role: "system", content: SYSTEM_PROMPT }, ...j.messages], maxTokens: maxOutputTokens });
       this.send(j.client.peer, { type: "routed" });
     }
   }
@@ -260,14 +267,14 @@ export class Hub {
         const t = this.now(); job.gotFirst = true; job.firstAt = t; updateLatency(w, t - job.dispatchedAt);
         this.metrics.ttft.observe(t - job.dispatchedAt);
         if (job.timer) clearTimeout(job.timer);
-        job.timer = setTimeout(() => this.failJob(job, "timeout", "The donor took too long."), this.lim.jobTimeoutMs);
+        job.timer = setTimeout(() => this.failJob(job, "timeout", "The donor took too long."), this.outputLimits(job.model).jobTimeoutMs);
       }
       job.chars += text.length;
       this.send(job.client.peer, { type: "delta", text });
-      if (job.chars > this.lim.maxOutputChars) { this.send(w.peer, { type: "cancel", id: job.id }); this.complete(job, { truncated: true }); }
+      if (job.chars > this.outputLimits(job.model).maxOutputChars) { this.send(w.peer, { type: "cancel", id: job.id }); this.complete(job, { truncated: true }); }
     } else if (m.type === "done") {
       const tps = typeof m.tokensPerSec === "number" && isFinite(m.tokensPerSec) ? Math.max(0, Math.min(1000, m.tokensPerSec)) : undefined;
-      this.complete(job, { tokensPerSec: tps });
+      this.complete(job, { tokensPerSec: tps, ...(m.truncated === true && { truncated: true }) });
     } else if (m.type === "error") {
       this.retryOrFail(job, "worker_error", "The donor's browser hit an error. Try again.");
     }

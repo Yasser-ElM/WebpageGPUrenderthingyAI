@@ -35,13 +35,13 @@ npm install
 npm run dev                      # http://localhost:8080
 ```
 1. Open `http://localhost:8080/check.html` to see if WebGPU works on that computer.
-2. Open `http://localhost:8080/donate`, tick the box, pick **Gemma 3 1B**, press Start. First run downloads the model (about 0.7 GB, cached afterwards).
+2. Open `http://localhost:8080/donate`, tick the box, keep the suggested model or pick another, press Start. First run downloads the model (0.7 to 4.3 GB, cached afterwards).
 3. In another tab open `http://localhost:8080/chat` and chat. Open a second donor tab to watch requests spread out.
 4. No GPU? Use `/donate?mock=1`: it skips the model and sends fake replies, which tests the whole network path.
 
 WebGPU only works on `localhost` or HTTPS. For a second laptop, use `npm start` (see above) or the deployed site.
 
-`npm test` runs the unit tests (38). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
+`npm test` runs the unit tests (43). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
 `npm run dev:cf` runs the real Cloudflare Worker locally (needs `wrangler`, installed by `npm install`).
 
 ## Deploy to Cloudflare (free plan)
@@ -62,7 +62,7 @@ and hundreds of connections, not for huge scale. Check Cloudflare's current free
 ## Safety built in
 - Model output is rendered with `textContent` only (no HTML injection).
 - Clients cannot send system prompts. Only `user`/`assistant` turns are accepted and a fixed system prompt is added.
-- Limits (in `shared/limits.ts`): 2,000 prompt characters, 12 turns, 400 output tokens and 4,000 characters, 12 requests/min per IP, 8/min per connection, 2 in-flight per IP, 4 donor tabs and 6 chat tabs per IP, 16 KB per message, queue cap and timeouts.
+- Limits (in `shared/limits.ts`): 2,000 prompt characters, 12 turns, 400 output tokens and 4,000 characters (2,048 and 12,000 for DeepSeek, set in `shared/models.ts`), 12 requests/min per IP, 8/min per connection, 2 in-flight per IP, 4 donor tabs and 6 chat tabs per IP, 16 KB per message, queue cap and timeouts.
 - Workers may only register models on a fixed allow-list (`shared/models.ts`).
 - WebSocket Origin check on Cloudflare. Prompts, replies and IP addresses are never logged or stored. Logs and `/api/status` hold only ids, counts and timings (a unit test checks that logging cannot leak prompt text).
 - Private clusters are separate coordinators. Their keys are 128 random bits, stored only as hashes, and the owner can reset the invite link. A damaged invite link shows an error and never falls back to the public network. Their per-IP limits are higher, because a home or classroom shares one address.
@@ -72,12 +72,20 @@ and hundreds of connections, not for huge scale. Check Cloudflare's current free
 ## Honest limitations
 - Donors are untrusted. A modified donor page can read prompts or return junk. Never send sensitive data.
 - Rate limiting is per IP in memory in one Durable Object. Shared IPs (schools, VPNs) share a limit.
-- Small models (1B-2B) are weak: fine for chat and short writing, poor at hard reasoning and facts.
-- Gemma 4 E2B needs about 3.4 GB of GPU memory and may not load on many laptops.
+- The small and medium models (1B-2B) are weak: fine for chat and short writing, poor at hard reasoning and facts.
+- DeepSeek R1 7B needs about 5.1 GB of GPU memory. A 16 GB laptop with integrated graphics shares its RAM with the GPU, but a separate graphics card needs that much memory of its own.
+- DeepSeek thinks before it answers, and the thinking counts towards its 2,048-token limit. A hard question can use all of it up before the answer starts; the chat page says so when that happens.
+- A long DeepSeek answer keeps its donor busy for up to 5 minutes, and other requests for it wait at most 45 s.
 - Tokens/sec shown to chat users is reported by the donor, so it is not trustworthy.
 
 ## Models (WebLLM ids, vram from WebLLM's own list)
-Gemma 3 1B (0.7 GB), Llama 3.2 1B (0.9 GB), Gemma 2 2B 1k (1.6 GB), Gemma 4 E2B (3.4 GB). Edit `shared/models.ts` to change them. Ids must exist in the pinned `@mlc-ai/web-llm@0.2.89` (pin lives in `web/donate.html`).
+| Option | Model | Suggested for | GPU memory | Download |
+|---|---|---|---|---|
+| Small | Gemma 3 1B | under 8 GB of RAM, phones, or unknown | 0.7 GB | 0.7 GB |
+| Medium | Qwen3.5 2B | 8 GB of RAM | 2.2 GB | 1.1 GB |
+| Large | DeepSeek R1 Distill Qwen 7B | 16 GB of RAM or more | 5.1 GB | 4.3 GB |
+
+The donor page suggests one from the memory the browser reports, and the donor can choose any. The number is rounded, some browsers never report more than 8 GB, and Firefox and Safari report nothing. Edit `shared/models.ts` to change them. Ids must exist in the pinned `@mlc-ai/web-llm@0.2.89` (pin lives in `web/donate.html`).
 
 ## Operations
 | What | Where |
@@ -86,7 +94,7 @@ Gemma 3 1B (0.7 GB), Llama 3.2 1B (0.9 GB), Gemma 2 2B 1k (1.6 GB), Gemma 4 E2B 
 | Status page | `/status` (live donors, queue, error rate, latency percentiles) |
 | Endpoints | `/healthz` (liveness/readiness), `/api/status` (JSON), `/metrics` (Prometheus text; set the `METRICS_TOKEN` secret to require a bearer token) |
 | Logs | One JSON object per event (`job_done`, `job_failover`, `worker_left` ...), viewable with `npx wrangler tail` or Cloudflare Workers Logs |
-| Reliability | 5 s heartbeats, 15 s eviction, 30 s first-token and 120 s job timeouts, retry on another donor, bounded queue, per-IP and per-connection rate limits |
+| Reliability | 5 s heartbeats, 15 s eviction, 30 s first-token and 120 s job timeouts (300 s for DeepSeek), retry on another donor, bounded queue, per-IP and per-connection rate limits |
 | Docs | `docs/RUNBOOK.md` (deploy, rollback, debug an outage), `docs/THREAT_MODEL.md`, `docs/architecture.md`, `docs/loadtest-results.md`, `docs/postmortems/` |
 
 ## Measured results
@@ -101,7 +109,7 @@ From `npm run loadtest` (real coordinator code over real WebSockets; donors are 
 Only numbers measured by the load test in this repo (simulated donors on one machine, so say "load-tested" and not "in production").
 - Built a public volunteer-compute network on Cloudflare Workers and Durable Objects: browser tabs donate WebGPU power to run open LLMs, and a WebSocket coordinator load-balances requests across them with queueing, heartbeat health checks and automatic failover.
 - Load-tested the coordinator with 120 concurrent WebSocket clients: 100% success on 500 steady-state requests with 1 ms median routing overhead, and 400/400 successful requests while 30% of donors were killed mid-run; the chaos test exposed a failover bug (5/400 lost) that I fixed and documented in a post-mortem.
-- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI/CD (typecheck, 38 tests, smoke test, `wrangler deploy` with repo-secret credentials), plus a runbook with rollback and outage playbooks.
+- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI/CD (typecheck, 43 tests, smoke test, `wrangler deploy` with repo-secret credentials), plus a runbook with rollback and outage playbooks.
 - Hardened the public endpoint and wrote a threat model: per-IP and per-connection rate limits (192 of 200 abusive requests blocked while legitimate traffic stayed at 100%), input validation, Turnstile, Origin checks, output caps and strict plain-text rendering.
 
 ## What you still need to do

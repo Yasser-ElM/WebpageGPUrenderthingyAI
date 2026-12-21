@@ -4,7 +4,7 @@
 - [ ] **Test a self-hosted cluster on real devices.** Run `start.bat`, open the invite on a second laptop, and get past the certificate warning. Try a school Chromebook too, which may block it.
 - [ ] **Turnstile** keys set (see README). Without it, bots can drain donors.
 - [ ] **Read and edit `web/privacy.html`.** It is a draft. Add a contact email for abuse reports. Consider a real legal review if this grows.
-- [ ] **License.** Add a LICENSE file (MIT is common) and credit WebLLM and the model licenses (Gemma terms, Llama 3.2 community license).
+- [ ] **License.** Add a LICENSE file (MIT is common) and credit WebLLM and the model licenses (Gemma terms; Qwen3.5 is Apache 2.0; DeepSeek R1 Distill Qwen is MIT).
 - [ ] **Abuse handling.** Decide how to block abusers (Cloudflare dashboard: WAF rules / IP blocks) and who watches it. Consider a kill switch: `npx wrangler delete` or a Cloudflare access rule.
 - [ ] **Cost watch.** Free-plan limits can run out and take the site down. Check Cloudflare usage after launch. Do not add a paid plan unless you decide to.
 - [ ] **Content risk.** Donors may see offensive prompts. Decide if you want a prompt filter before launch.

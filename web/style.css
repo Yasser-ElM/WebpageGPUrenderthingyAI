@@ -22,6 +22,9 @@ button:disabled{opacity:.5;cursor:not-allowed}
 select,input[type=text],textarea{font:inherit;padding:.45rem .6rem;border-radius:8px;border:1px solid var(--b);background:var(--card);color:var(--fg);max-width:100%}
 .row{display:flex;gap:.6rem}.row input{flex:1;min-width:0}
 label.field{display:block;margin:.6rem 0 .25rem;font-size:.9rem;font-weight:600}
+fieldset{border:0;padding:0;margin:1rem 0;min-width:0}legend{padding:0;font-weight:600}
+.opts{display:grid;gap:.6rem;margin:.6rem 0}.opt{display:flex;gap:.7rem;align-items:flex-start;border:1px solid var(--b);background:var(--card);border-radius:10px;padding:.7rem .9rem;cursor:pointer}.opt>input{margin-top:.3rem}.opt:has(:checked){border-color:var(--a);box-shadow:inset 0 0 0 1px var(--a)}.opt .line{display:block}fieldset:disabled .opt{opacity:.6;cursor:not-allowed}
+.msg details{margin-bottom:.3rem;font-size:.9rem;color:var(--mute)}.msg summary{cursor:pointer}.think{border-left:2px solid var(--b);padding-left:.7rem;margin:.3rem 0}
 #log{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.4 ui-monospace,monospace;border:1px solid var(--b);border-radius:8px;padding:.6rem;height:10rem;overflow:auto;background:var(--card)}
 .msg{white-space:pre-wrap;overflow-wrap:anywhere;border-radius:10px;padding:.5rem .8rem;margin:.4rem 0}
 .msg.user{background:#3b6fe022}.msg.bot{background:#8882}.msg.err,.err{color:var(--bad)}p.err:empty{display:none}.msg.err{background:#e0443322}
