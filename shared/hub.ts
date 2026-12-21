@@ -1,5 +1,5 @@
 import { HEARTBEAT_TIMEOUT_MS, isHealthy, pickWorker, updateLatency, type WorkerInfo } from "./balancer.js";
-import { LIMITS, SlidingWindow, validateChat, type ChatTurn } from "./limits.js";
+import { LIMITS, SlidingWindow, cleanName, validateChat, type ChatTurn, type Limits } from "./limits.js";
 import { MODELS, MODEL_IDS, SYSTEM_PROMPT } from "./models.js";
 import { nullLogger, type LogFn } from "./log.js";
 import { Metrics, toPrometheus } from "./metrics.js";
@@ -13,6 +13,10 @@ export interface HubOptions {
   now?: () => number;
   /** Structured event sink. Events carry ids, counts and timings only, never prompt or reply text. */
   log?: LogFn;
+  /** Private clusters: checked for donors and chat users alike before they can do anything. */
+  authorize?: (key: string | undefined) => Promise<boolean>;
+  /** Overrides for LIMITS. Private clusters raise the per-IP caps because a household or classroom shares one IP. */
+  limits?: Partial<Limits>;
 }
 
 interface Peer {
@@ -20,7 +24,7 @@ interface Peer {
   role: "new" | "verifying" | "worker" | "client" | "closed";
   worker?: WorkerEntry; client?: ClientEntry;
 }
-interface WorkerEntry extends WorkerInfo { peer: Peer }
+interface WorkerEntry extends WorkerInfo { peer: Peer; name: string; served: number }
 interface ClientEntry { peer: Peer; job?: Job }
 interface Job {
   id: string; client: ClientEntry; model: string; messages: ChatTurn[];
@@ -34,14 +38,18 @@ export class Hub {
   private clients = new Set<ClientEntry>();
   private queue: Job[] = [];
   private jobs = new Map<string, Job>();
-  private ipLimiter = new SlidingWindow(LIMITS.perIpPerMin, 60_000);
-  private connLimiter = new SlidingWindow(LIMITS.perConnPerMin, 60_000);
+  private lim: Limits;
+  private ipLimiter: SlidingWindow;
+  private connLimiter: SlidingWindow;
   private peers = new Set<Peer>();
   private sweeper?: ReturnType<typeof setInterval>;
   readonly metrics: Metrics;
   private log: LogFn;
 
   constructor(private opts: HubOptions = {}) {
+    this.lim = { ...LIMITS, ...opts.limits };
+    this.ipLimiter = new SlidingWindow(this.lim.perIpPerMin, 60_000);
+    this.connLimiter = new SlidingWindow(this.lim.perConnPerMin, 60_000);
     this.metrics = new Metrics(() => this.now());
     this.log = opts.log ?? nullLogger;
   }
@@ -64,7 +72,7 @@ export class Hub {
       if (now - w.lastSeen > HEARTBEAT_TIMEOUT_MS) { this.log("warn", "worker_heartbeat_timeout", { worker: w.id, silentMs: now - w.lastSeen }); this.metrics.inc("worker_heartbeat_timeouts"); this.drop(w.peer, 1001, "heartbeat timeout"); }
     }
     for (const j of [...this.queue]) {
-      if (now - j.queuedAt > LIMITS.queueTimeoutMs) {
+      if (now - j.queuedAt > this.lim.queueTimeoutMs) {
         this.queue.splice(this.queue.indexOf(j), 1);
         j.client.job = undefined;
         this.reportError(j, "timeout", "No donor was free in time. Try again.");
@@ -108,6 +116,16 @@ export class Hub {
       latencyMs: { queueWait: m.queueWait.summary(), timeToFirstToken: m.ttft.summary(), request: m.e2e.summary() },
     };
   }
+  /** Per-device view. Only exposed to members of a private cluster, never on the public network. */
+  devices() {
+    const now = this.now();
+    return [...this.workers.values()].map((w) => ({ id: w.id, name: w.name, model: w.model, healthy: isHealthy(w, now), busy: w.inflight > 0, served: w.served, latencyMs: w.served ? Math.round(w.latencyMs) : null }));
+  }
+  get connected(): number { return this.peers.size; }
+  /** Tell everyone why, then disconnect them (invite link reset, cluster deleted). */
+  closeAll(code: string, message: string): void {
+    for (const p of [...this.peers]) { this.send(p, { type: "error", code, message }); this.drop(p, 1008, code); }
+  }
   prometheus(): string {
     const s = this.status();
     return toPrometheus(this.metrics, {
@@ -140,7 +158,7 @@ export class Hub {
 
   private async handle(peer: Peer, raw: string): Promise<void> {
     if (peer.role === "closed" || peer.role === "verifying") return;
-    if (typeof raw !== "string" || raw.length > LIMITS.maxFrameChars) return this.drop(peer, 1009, "message too big");
+    if (typeof raw !== "string" || raw.length > this.lim.maxFrameChars) return this.drop(peer, 1009, "message too big");
     let m: any;
     try { m = JSON.parse(raw); } catch { return this.drop(peer, 1003, "bad json"); }
     if (!m || typeof m.type !== "string") return this.drop(peer, 1003, "bad message");
@@ -151,16 +169,23 @@ export class Hub {
 
   private async hello(peer: Peer, m: any): Promise<void> {
     if (m.type !== "hello") return this.drop(peer, 1008, "expected hello");
+    if (this.opts.authorize) {
+      peer.role = "verifying";
+      const ok = await this.opts.authorize(typeof m.key === "string" ? m.key : undefined).catch(() => false);
+      if ((peer.role as string) === "closed") return;
+      if (!ok) { this.send(peer, { type: "error", code: "bad_key", message: "This invite link is not valid any more. Ask for a new one." }); return this.drop(peer, 1008, "bad key"); }
+      peer.role = "new";
+    }
     if (m.role === "worker") {
       if (typeof m.model !== "string" || !MODEL_IDS.has(m.model)) { this.send(peer, { type: "error", code: "bad_model", message: "Unknown model" }); return this.drop(peer, 1008, "bad model"); }
-      if (this.count(this.workers.values(), peer.ip) >= LIMITS.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "Too many donor tabs from your network" }); return this.drop(peer, 1008, "too many workers"); }
-      const w: WorkerEntry = { id: peer.id, model: m.model, inflight: 0, maxConcurrent: 1, latencyMs: 1000, lastSeen: this.now(), peer };
+      if (this.count(this.workers.values(), peer.ip) >= this.lim.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "Too many donor tabs from your network" }); return this.drop(peer, 1008, "too many workers"); }
+      const w: WorkerEntry = { id: peer.id, model: m.model, inflight: 0, maxConcurrent: 1, latencyMs: 1000, lastSeen: this.now(), peer, name: cleanName(m.name, "Unnamed device"), served: 0 };
       peer.role = "worker"; peer.worker = w; this.workers.set(w.id, w);
       this.metrics.inc("workers_registered"); this.log("info", "worker_joined", { worker: w.id, model: w.model });
       this.send(peer, { type: "registered", id: w.id });
       this.broadcastStats(); this.dispatch();
     } else if (m.role === "client") {
-      if (this.count(this.clients, peer.ip) >= LIMITS.maxClientsPerIp) { this.send(peer, { type: "error", code: "too_many_clients", message: "Too many chat tabs from your network" }); return this.drop(peer, 1008, "too many clients"); }
+      if (this.count(this.clients, peer.ip) >= this.lim.maxClientsPerIp) { this.send(peer, { type: "error", code: "too_many_clients", message: "Too many chat tabs from your network" }); return this.drop(peer, 1008, "too many clients"); }
       if (this.opts.verifyHuman) {
         peer.role = "verifying";
         const ok = await this.opts.verifyHuman(typeof m.turnstile === "string" ? m.turnstile : undefined, peer.ip).catch(() => false);
@@ -193,9 +218,9 @@ export class Hub {
     if (wait) return err("rate_limited", "Slow down a little.", { retryAfterMs: wait });
     let inflight = 0;
     for (const cl of this.clients) if (cl.peer.ip === peer.ip && cl.job) inflight++;
-    if (inflight >= LIMITS.maxInflightPerIp) return err("rate_limited", "Too many requests in progress.");
+    if (inflight >= this.lim.maxInflightPerIp) return err("rate_limited", "Too many requests in progress.");
     if (![...this.workers.values()].some((w) => w.model === m.model && isHealthy(w, now))) return err("no_workers", "No donors are online for this model right now.");
-    if (this.queue.length >= LIMITS.queueMax) return err("busy", "The queue is full. Try again soon.");
+    if (this.queue.length >= this.lim.queueMax) return err("busy", "The queue is full. Try again soon.");
     const job: Job = { id: crypto.randomUUID(), client: c, model: m.model, messages: v.messages, queuedAt: now, dispatchedAt: 0, gotFirst: false, chars: 0, attempts: 0, tried: new Set(), firstAt: 0 };
     c.job = job; this.queue.push(job);
     this.log("info", "job_queued", { job: job.id, model: job.model, queueDepth: this.queue.length });
@@ -214,9 +239,9 @@ export class Hub {
       this.jobs.set(j.id, j);
       this.metrics.queueWait.observe(now - j.queuedAt);
       // Stuck-worker guard: a donor that never produces a first token is retried elsewhere.
-      j.timer = setTimeout(() => this.retryOrFail(j, "timeout", "The donor took too long."), LIMITS.firstTokenTimeoutMs);
+      j.timer = setTimeout(() => this.retryOrFail(j, "timeout", "The donor took too long."), this.lim.firstTokenTimeoutMs);
       this.log("info", "job_dispatched", { job: j.id, worker: w.id, model: j.model, queueWaitMs: now - j.queuedAt, attempt: j.attempts });
-      this.send(w.peer, { type: "job", id: j.id, messages: [{ role: "system", content: SYSTEM_PROMPT }, ...j.messages], maxTokens: LIMITS.maxOutputTokens });
+      this.send(w.peer, { type: "job", id: j.id, messages: [{ role: "system", content: SYSTEM_PROMPT }, ...j.messages], maxTokens: this.lim.maxOutputTokens });
       this.send(j.client.peer, { type: "routed" });
     }
   }
@@ -230,16 +255,16 @@ export class Hub {
     if (!job || job.worker !== w) return;
     if (m.type === "delta") {
       if (typeof m.text !== "string") return;
-      const text = m.text.slice(0, LIMITS.maxDeltaChars);
+      const text = m.text.slice(0, this.lim.maxDeltaChars);
       if (!job.gotFirst) {
         const t = this.now(); job.gotFirst = true; job.firstAt = t; updateLatency(w, t - job.dispatchedAt);
         this.metrics.ttft.observe(t - job.dispatchedAt);
         if (job.timer) clearTimeout(job.timer);
-        job.timer = setTimeout(() => this.failJob(job, "timeout", "The donor took too long."), LIMITS.jobTimeoutMs);
+        job.timer = setTimeout(() => this.failJob(job, "timeout", "The donor took too long."), this.lim.jobTimeoutMs);
       }
       job.chars += text.length;
       this.send(job.client.peer, { type: "delta", text });
-      if (job.chars > LIMITS.maxOutputChars) { this.send(w.peer, { type: "cancel", id: job.id }); this.complete(job, { truncated: true }); }
+      if (job.chars > this.lim.maxOutputChars) { this.send(w.peer, { type: "cancel", id: job.id }); this.complete(job, { truncated: true }); }
     } else if (m.type === "done") {
       const tps = typeof m.tokensPerSec === "number" && isFinite(m.tokensPerSec) ? Math.max(0, Math.min(1000, m.tokensPerSec)) : undefined;
       this.complete(job, { tokensPerSec: tps });
@@ -264,6 +289,7 @@ export class Hub {
   private complete(job: Job, extra: { tokensPerSec?: number; truncated?: boolean }): void {
     const now = this.now(), wid = job.worker?.id;
     this.metrics.e2e.observe(now - job.queuedAt); this.metrics.recordSuccess();
+    if (job.worker) job.worker.served++;
     if (extra.truncated) this.metrics.inc("chat_truncated");
     this.log("info", "job_done", { job: job.id, worker: wid, model: job.model, ttftMs: job.firstAt ? job.firstAt - job.dispatchedAt : null, totalMs: now - job.queuedAt, chars: job.chars, attempts: job.attempts, ...extra });
     this.finish(job); this.send(job.client.peer, { type: "done", ...extra });
@@ -274,9 +300,9 @@ export class Hub {
     this.finish(job);
     job.worker = w; this.reportError(job, code, message); job.worker = undefined;
   }
-  /** Worker-side fault. Retry (from scratch) on a different donor, up to LIMITS.maxRetries; then tell the user. */
+  /** Worker-side fault. Retry (from scratch) on a different donor, up to this.lim.maxRetries; then tell the user. */
   private retryOrFail(job: Job, code: string, message: string): void {
-    if (job.attempts >= LIMITS.maxRetries) return this.failJob(job, code, message);
+    if (job.attempts >= this.lim.maxRetries) return this.failJob(job, code, message);
     const w = job.worker;
     if (w) { this.send(w.peer, { type: "cancel", id: job.id }); job.tried.add(w.id); }
     this.release(job);
@@ -310,7 +336,7 @@ export class Hub {
         if (j.worker !== w) continue;
         if (j.timer) clearTimeout(j.timer);
         this.jobs.delete(j.id); j.worker = undefined; j.tried.add(w.id);
-        if (j.attempts < LIMITS.maxRetries) this.requeue(j, "worker_lost"); // retry on another donor; a partial answer is discarded via "restart"
+        if (j.attempts < this.lim.maxRetries) this.requeue(j, "worker_lost"); // retry on another donor; a partial answer is discarded via "restart"
         else { j.client.job = undefined; this.reportError(j, "worker_lost", "The donor went offline mid-answer. Try again."); }
       }
       this.broadcastStats(); this.dispatch();

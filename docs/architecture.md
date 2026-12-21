@@ -3,23 +3,35 @@
 See `diagram.svg` for the picture. Related: `RUNBOOK.md` (operations), `THREAT_MODEL.md` (security), `loadtest-results.md` (measured behaviour), `postmortems/`.
 
 ## What it is
-A volunteer-compute network. Donors open `/donate`; their browser loads an open model with WebLLM (WebGPU) and holds a WebSocket to the coordinator. Chat users open `/`; the coordinator routes each request to one donor and streams tokens back. Every donor runs a full copy of the model, so adding donors adds throughput and availability (replica model, not sharding).
+A volunteer-compute network. Donors open `/donate`; their browser loads an open model with WebLLM (WebGPU) and holds a WebSocket to the coordinator. Chat users open `/chat`; the coordinator routes each request to one donor and streams tokens back. Every donor runs a full copy of the model, so adding donors adds throughput and availability (replica model, not sharding).
+
+## Two modes, one coordinator
+Every private cluster is its own `Hub` (`shared/rooms.ts`), so donors, queue and limits never mix with the public network or another cluster.
+
+| | Public network | Private cluster |
+|---|---|---|
+| Cloudflare | Durable Object `main` | One Durable Object per cluster, `room:<id>`, with its record in storage and an alarm that deletes it after 30 idle days |
+| Node | One `Hub` (off in self-host mode) | One `Hub` per cluster, records in `data/rooms.json` |
+| Entry | Turnstile (when set), per-IP limits | Invite key for donors and chat users, higher per-IP limits |
+
+An invite is `<id>.<key>`. The id routes the connection (`/ws?room=<id>`) and is not secret. The key is sent in `hello`, and only its SHA-256 hash is stored. REST API: `POST /api/rooms`, `GET|DELETE /api/rooms/:id`, `POST /api/rooms/:id/rotate`.
 
 ## Components
 | Path | Role |
 |---|---|
 | `worker/src/index.ts` | Cloudflare Worker: routes `/ws`, `/healthz`, `/api/status`, `/metrics` to the Durable Object, checks `Origin`, serves static assets. `HubDO` wires Turnstile and JSON logging. |
 | `shared/hub.ts` | The coordinator (runtime independent, runs under Node `ws` and Durable Objects): connection state machine, queue, dispatch, failover, timeouts. |
+| `shared/rooms.ts` | Private clusters: keys, invite reset, deletion, expiry, and the `/api/rooms` routes used by both runtimes. |
 | `shared/balancer.ts` | Worker choice: lowest `(inflight + 1) x EWMA time-to-first-token`, skipping stale, saturated and already-failed workers. |
 | `shared/limits.ts` | All limits plus input validation for untrusted chat requests. |
 | `shared/metrics.ts`, `shared/log.ts`, `shared/ops.ts` | Counters, latency histograms, rolling error rate, Prometheus text, JSON logger with redaction, ops endpoints. |
-| `server/src/index.ts` | Local Node server, same Hub, used for development, CI smoke test and load test. |
-| `web/*.html` | Chat page, donor page, status page, capability check, privacy page. |
+| `server/src/index.ts` | Node server, same Hub: self-hosting (`npm start`), development, CI smoke test and load test. `store.ts` keeps clusters, `lan.ts` finds the LAN address and makes the HTTPS certificate. |
+| `web/*.html`, `web/app.js` | Start, cluster, chat, donor, status, self-host, capability check and privacy pages. `app.js` holds the shared invite and navigation code. |
 | `scripts/loadtest.ts`, `scripts/smoke.ts` | Load test with simulated donors, CI smoke test. |
 
 ## Protocol (JSON over WebSocket)
-- Donor: `hello{role:"worker",model}` > `registered`; sends `heartbeat` every 5 s; receives `job{id,messages,maxTokens}` and `cancel{id}`; sends `delta{id,text}`, `done{id,tokensPerSec}`, `error{id}`.
-- Chat user: `hello{role:"client",turnstile}`; `chat{model,messages}` / `cancel`; receives `stats`, `queued{position,retry?}`, `routed`, `delta`, `restart`, `done{truncated?,cancelled?}`, `error{code}`.
+- Donor: `hello{role:"worker",model,key?,name?}` > `registered`; sends `heartbeat` every 5 s; receives `job{id,messages,maxTokens}` and `cancel{id}`; sends `delta{id,text}`, `done{id,tokensPerSec}`, `error{id}`.
+- Chat user: `hello{role:"client",turnstile?,key?}`; `chat{model,messages}` / `cancel`; receives `stats`, `queued{position,retry?}`, `routed`, `delta`, `restart`, `done{truncated?,cancelled?}`, `error{code}`.
 
 ## Request lifecycle
 1. Validate (schema, caps, model allow-list), rate-limit, reject if no healthy donor serves that model or the queue (50) is full.

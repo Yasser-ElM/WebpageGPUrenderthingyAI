@@ -6,9 +6,10 @@ Audience: whoever is on call for this service (today: the owner). Everything her
 | Piece | What | Where |
 |---|---|---|
 | Worker | Routes HTTP, checks WebSocket `Origin`, serves static pages | `worker/src/index.ts` |
-| Durable Object `HubDO` ("main") | The single coordinator: queue, balancer, limits, metrics. State is in memory only | `shared/hub.ts` |
+| Durable Object `HubDO` ("main") | The public network's coordinator: queue, balancer, limits, metrics. State is in memory only | `shared/hub.ts` |
+| Durable Objects `HubDO` ("room:<id>") | One per private cluster. Log lines carry `room`. Only the name, key hashes and dates are stored | `shared/rooms.ts` |
 | Donor tabs | Browsers running WebLLM. Untrusted, come and go | `web/donate.html` |
-| Status page | Live view of the coordinator | `/status` (reads `/api/status`) |
+| Status page | Live view of the coordinator | `/status` (reads `/api/status`, public network only) |
 
 Because state is in memory, **a deploy or Durable Object restart drops every WebSocket**. Donor tabs and chat tabs reconnect on their own (donors back off 2 s, 4 s ... 30 s); in-flight answers fail once. Deploy in quiet hours when you can.
 
@@ -28,7 +29,7 @@ Normal path: merge to `main`. CI (`.github/workflows/ci.yml`) runs typecheck, un
 
 One-time setup:
 1. Cloudflare dashboard > My Profile > API Tokens > Create Token from the "Edit Cloudflare Workers" template. Scope it to this account only.
-2. GitHub repo > Settings > Secrets and variables > Actions: add secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; add variable `SITE_URL` (for example `https://webgpu-gpu-share.<subdomain>.workers.dev`).
+2. GitHub repo > Settings > Secrets and variables > Actions: add secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; add variable `SITE_URL` (for example `https://webpagegpurenderthingyai.<subdomain>.workers.dev`).
 3. Optional: Settings > Environments > `production` > Required reviewers, for a manual approval before each deploy.
 4. Runtime secrets live in Cloudflare, not GitHub: `npx wrangler secret put TURNSTILE_SECRET`, `npx wrangler secret put METRICS_TOKEN`.
 
@@ -72,6 +73,12 @@ Start with `/healthz` and `/api/status`, then pick the row that matches.
 
 **E. Memory or CPU concerns in the Durable Object**
 Rate limiter maps are swept every 5 s; queue is capped. If `clients_connected` is very large, check for connection leaks: `worker_left` and `job_done` logs should keep pace with joins. A restart (deploy) clears everything.
+
+**F. Someone cannot open a private cluster**
+1. "Not valid any more": the owner reset the link. They need the new one.
+2. "Does not exist": deleted by the owner, or unused for 30 days. Create a new one. Nothing can be recovered.
+3. Owner controls missing: they only exist in the browser that created the cluster.
+4. Self-hosted server: see the Problems section of `docs/SELF_HOSTING.md`.
 
 ## Routine checks (weekly)
 - `/status`: error rate over a week of normal use should be near 0 outside donor churn.

@@ -1,6 +1,7 @@
 # Before sharing this publicly
 
 - [ ] **Test on real GPUs.** Nothing here has run a real model on a GPU yet. Test Chrome and Edge on your PC and your other laptop, via the deployed site (WebGPU needs HTTPS). Try each model and note which ones load.
+- [ ] **Test a self-hosted cluster on real devices.** Run `start.bat`, open the invite on a second laptop, and get past the certificate warning. Try a school Chromebook too, which may block it.
 - [ ] **Turnstile** keys set (see README). Without it, bots can drain donors.
 - [ ] **Read and edit `web/privacy.html`.** It is a draft. Add a contact email for abuse reports. Consider a real legal review if this grows.
 - [ ] **License.** Add a LICENSE file (MIT is common) and credit WebLLM and the model licenses (Gemma terms, Llama 3.2 community license).
