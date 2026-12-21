@@ -47,7 +47,7 @@ WebGPU only works on `localhost` or HTTPS. For a second laptop, use `npm start` 
 ## Deploy to Cloudflare (free plan)
 1. `npm install`
 2. `npx wrangler login` (opens a browser, sign in to your Cloudflare account)
-3. `npx wrangler deploy`. Your site appears at `https://webgpu-gpu-share.<your-subdomain>.workers.dev`.
+3. `npx wrangler deploy`. Your site appears at `https://webpagegpurenderthingyai.<your-subdomain>.workers.dev`.
 
 This uses a Worker with static assets and one SQLite-backed Durable Object (the free plan requires SQLite-backed ones).
 The Durable Object holds every WebSocket in memory, so there is a single global coordinator. That is fine for a demo

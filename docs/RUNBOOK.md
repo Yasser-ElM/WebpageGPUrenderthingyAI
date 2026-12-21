@@ -29,7 +29,7 @@ Normal path: merge to `main`. CI (`.github/workflows/ci.yml`) runs typecheck, un
 
 One-time setup:
 1. Cloudflare dashboard > My Profile > API Tokens > Create Token from the "Edit Cloudflare Workers" template. Scope it to this account only.
-2. GitHub repo > Settings > Secrets and variables > Actions: add secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; add variable `SITE_URL` (for example `https://webgpu-gpu-share.<subdomain>.workers.dev`).
+2. GitHub repo > Settings > Secrets and variables > Actions: add secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; add variable `SITE_URL` (for example `https://webpagegpurenderthingyai.<subdomain>.workers.dev`).
 3. Optional: Settings > Environments > `production` > Required reviewers, for a manual approval before each deploy.
 4. Runtime secrets live in Cloudflare, not GitHub: `npx wrangler secret put TURNSTILE_SECRET`, `npx wrangler secret put METRICS_TOKEN`.
 
