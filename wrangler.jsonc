@@ -5,10 +5,10 @@
   "assets": {
     "directory": "./web",
     "binding": "ASSETS",
-    "run_worker_first": ["/ws", "/api/*"]
+    "run_worker_first": ["/ws", "/api/*", "/healthz", "/metrics"]
   },
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "HubDO" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HubDO"] }],
-  "observability": { "enabled": false },
+  "observability": { "enabled": true },
   "vars": { "TURNSTILE_SITEKEY": "" }
 }

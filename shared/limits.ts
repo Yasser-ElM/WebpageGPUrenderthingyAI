@@ -13,6 +13,8 @@ export const LIMITS = {
   queueMax: 50,
   queueTimeoutMs: 45_000,
   jobTimeoutMs: 120_000,
+  firstTokenTimeoutMs: 30_000,  // no first token by now = worker is stuck; retry elsewhere
+  maxRetries: 1,                // failover attempts per request before a worker fault is shown to the user
 } as const;
 
 export class SlidingWindow {

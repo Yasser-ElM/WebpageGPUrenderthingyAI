@@ -33,6 +33,7 @@ function connect() {
       const total = m.models.reduce((n, x) => n + x.workers, 0);
       $("stats").textContent = total ? `${total} GPU${total > 1 ? "s" : ""} online` : "No donors online. Open the donate page in another tab to test.";
     } else if (m.type === "queued") status(m.retry ? "Donor dropped, retrying..." : "Waiting for a free donor...");
+    else if (m.type === "restart" && current) { current.text = ""; current.el.textContent = ""; status("Donor dropped mid-answer, restarting on another donor..."); }
     else if (m.type === "routed") status("Generating on a donor's GPU...");
     else if (m.type === "delta" && current) { current.text += m.text; current.el.textContent = current.text; }
     else if (m.type === "done") finish(m.truncated ? "Output truncated at the length limit." : m.cancelled ? "Stopped." : m.tokensPerSec ? `Done (~${m.tokensPerSec.toFixed(1)} tokens/s as reported by the donor).` : "Done.");

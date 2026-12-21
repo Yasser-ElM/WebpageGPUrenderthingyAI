@@ -1,0 +1,207 @@
+{
+  "generatedAt": "2026-12-21T18:33:01.620Z",
+  "environment": {
+    "node": "v22.23.5",
+    "cpus": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "platform": "linux 6.18.44-fc-v3140",
+    "note": "server, simulated donors and simulated users share one machine over loopback"
+  },
+  "simulatedDonor": {
+    "ttftMs": 250,
+    "tokens": 24,
+    "tokenMs": 40,
+    "nominalServiceMs": 1210
+  },
+  "results": [
+    {
+      "scenario": "baseline (idle, 5 donors, 100 sequential requests)",
+      "requests": 100,
+      "outcomes": {
+        "ok": 100
+      },
+      "successRate": 1,
+      "throughputPerSec": 0.82,
+      "wallSeconds": 121.3,
+      "firstTokenMs": {
+        "n": 100,
+        "p50": 255,
+        "p95": 293,
+        "p99": 297,
+        "max": 300
+      },
+      "totalMs": {
+        "n": 100,
+        "p50": 1212,
+        "p95": 1272,
+        "p99": 1286,
+        "max": 1302
+      },
+      "retriedAndSucceeded": 0,
+      "overheadMs": {
+        "n": 100,
+        "p50": 1,
+        "p95": 2,
+        "p99": 3,
+        "max": 10
+      },
+      "note": "overhead = user-measured total minus the donor's own measured processing time for that request: routing + queue + two WebSocket hops over loopback"
+    },
+    {
+      "scenario": "steady (20 donors, 100 users x 5 requests)",
+      "requests": 500,
+      "outcomes": {
+        "ok": 500
+      },
+      "successRate": 1,
+      "throughputPerSec": 13.57,
+      "wallSeconds": 36.9,
+      "firstTokenMs": {
+        "n": 500,
+        "p50": 1969,
+        "p95": 2608,
+        "p99": 3140,
+        "max": 3357
+      },
+      "totalMs": {
+        "n": 500,
+        "p50": 2924,
+        "p95": 3539,
+        "p99": 4091,
+        "max": 4301
+      },
+      "retriedAndSucceeded": 0,
+      "donors": 20,
+      "users": 100,
+      "peakQueueDepth": 46,
+      "donorCapacityPerSec": 16.5,
+      "jobsPerDonor": {
+        "n": 20,
+        "p50": 25,
+        "p95": 27,
+        "p99": 27,
+        "max": 27
+      }
+    },
+    {
+      "scenario": "overload (10 donors, 120 simultaneous requests, queue cap 50)",
+      "requests": 120,
+      "outcomes": {
+        "ok": 60,
+        "busy": 60
+      },
+      "successRate": 0.5,
+      "throughputPerSec": 8.12,
+      "wallSeconds": 7.4,
+      "firstTokenMs": {
+        "n": 60,
+        "p50": 2734,
+        "p95": 6324,
+        "p99": 6426,
+        "max": 6426
+      },
+      "totalMs": {
+        "n": 60,
+        "p50": 3721,
+        "p95": 7283,
+        "p99": 7386,
+        "max": 7386
+      },
+      "retriedAndSucceeded": 0,
+      "donors": 10,
+      "users": 120,
+      "peakQueueDepth": 50
+    },
+    {
+      "scenario": "chaos (20 donors, 30% killed at t=12s and restored at t=20s, 80 users x 5)",
+      "requests": 400,
+      "outcomes": {
+        "ok": 400
+      },
+      "successRate": 1,
+      "throughputPerSec": 12.49,
+      "wallSeconds": 32,
+      "firstTokenMs": {
+        "n": 400,
+        "p50": 1637,
+        "p95": 3379,
+        "p99": 3654,
+        "max": 3741
+      },
+      "totalMs": {
+        "n": 400,
+        "p50": 2601,
+        "p95": 4341,
+        "p99": 4599,
+        "max": 4710
+      },
+      "retriedAndSucceeded": 6,
+      "donorsKilled": 6,
+      "serverFailovers": 6,
+      "serverWorkerLostErrors": 0
+    },
+    {
+      "scenario": "abuse (1 IP, 200 requests) with legit traffic alongside",
+      "requests": 60,
+      "outcomes": {
+        "ok": 60
+      },
+      "successRate": 1,
+      "throughputPerSec": 4.56,
+      "wallSeconds": 13.2,
+      "firstTokenMs": {
+        "n": 60,
+        "p50": 971,
+        "p95": 1969,
+        "p99": 2548,
+        "max": 2548
+      },
+      "totalMs": {
+        "n": 60,
+        "p50": 1916,
+        "p95": 2934,
+        "p99": 3479,
+        "max": 3479
+      },
+      "retriedAndSucceeded": 0,
+      "abuserAllowed": 8,
+      "abuserRateLimited": 192,
+      "abuserOther": 0,
+      "legitSuccessRate": 1
+    }
+  ],
+  "serverAfterRun": {
+    "requests": {
+      "total": 1380,
+      "completed": 1128,
+      "serviceErrors": 60,
+      "clientErrors": 192,
+      "failovers": 6,
+      "cancelled": 0
+    },
+    "latencyMs": {
+      "queueWait": {
+        "count": 1134,
+        "avg": 1457,
+        "p50": 1663,
+        "p95": 3124,
+        "p99": 4884
+      },
+      "timeToFirstToken": {
+        "count": 1133,
+        "avg": 251,
+        "p50": 253,
+        "p95": 295,
+        "p99": 299
+      },
+      "request": {
+        "count": 1128,
+        "avg": 2663,
+        "p50": 2865,
+        "p95": 4340,
+        "p99": 6143
+      }
+    },
+    "serverRssMB": 75
+  }
+}

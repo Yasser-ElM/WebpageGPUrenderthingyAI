@@ -2,12 +2,15 @@ import { DurableObject } from "cloudflare:workers";
 import { Hub } from "../../shared/hub.js";
 import { LIMITS } from "../../shared/limits.js";
 import { MODELS } from "../../shared/models.js";
+import { handleOps } from "../../shared/ops.js";
+import { jsonLogger } from "../../shared/log.js";
 
 interface Env {
   HUB: DurableObjectNamespace;
   ASSETS: Fetcher;
   TURNSTILE_SITEKEY?: string;
   TURNSTILE_SECRET?: string;
+  METRICS_TOKEN?: string;
 }
 
 export default {
@@ -15,6 +18,9 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/api/config") {
       return Response.json({ models: MODELS, turnstileSiteKey: env.TURNSTILE_SITEKEY || null, limits: { maxPromptChars: LIMITS.maxPromptChars } }, { headers: { "cache-control": "no-store" } });
+    }
+    if (url.pathname === "/healthz" || url.pathname === "/api/status" || url.pathname === "/metrics") {
+      return env.HUB.getByName("main").fetch(request); // answered by the Durable Object, which owns the state
     }
     if (url.pathname === "/ws") {
       if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
@@ -32,6 +38,7 @@ export class HubDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.hub = new Hub({
+      log: jsonLogger(),
       verifyHuman: env.TURNSTILE_SECRET
         ? async (token, ip) => {
             if (!token) return false;
@@ -45,6 +52,11 @@ export class HubDO extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    if (path !== "/ws") {
+      const r = handleOps(this.hub, path, request.headers.get("Authorization"), this.env.METRICS_TOKEN);
+      return r ? new Response(r.body, { status: r.status, headers: r.headers }) : new Response("not found", { status: 404 });
+    }
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";

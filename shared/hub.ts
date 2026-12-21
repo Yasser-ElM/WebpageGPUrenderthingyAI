@@ -1,6 +1,8 @@
 import { HEARTBEAT_TIMEOUT_MS, isHealthy, pickWorker, updateLatency, type WorkerInfo } from "./balancer.js";
 import { LIMITS, SlidingWindow, validateChat, type ChatTurn } from "./limits.js";
 import { MODELS, MODEL_IDS, SYSTEM_PROMPT } from "./models.js";
+import { nullLogger, type LogFn } from "./log.js";
+import { Metrics, toPrometheus } from "./metrics.js";
 
 /** Minimal transport so the same Hub runs under Node (ws) and Cloudflare Durable Objects. */
 export interface Conn { send(data: string): void; close(code?: number, reason?: string): void }
@@ -9,6 +11,8 @@ export interface HubOptions {
   /** Called for each new chat client. Return false to reject (e.g. failed Turnstile check). */
   verifyHuman?: (token: string | undefined, ip: string) => Promise<boolean>;
   now?: () => number;
+  /** Structured event sink. Events carry ids, counts and timings only, never prompt or reply text. */
+  log?: LogFn;
 }
 
 interface Peer {
@@ -21,7 +25,7 @@ interface ClientEntry { peer: Peer; job?: Job }
 interface Job {
   id: string; client: ClientEntry; model: string; messages: ChatTurn[];
   worker?: WorkerEntry; queuedAt: number; dispatchedAt: number;
-  gotFirst: boolean; chars: number; attempts: number; timer?: ReturnType<typeof setTimeout>;
+  gotFirst: boolean; chars: number; attempts: number; tried: Set<string>; firstAt: number; timer?: ReturnType<typeof setTimeout>;
 }
 
 // NOTE: prompts and replies are only held in memory while a job runs. Nothing is logged or stored.
@@ -34,8 +38,13 @@ export class Hub {
   private connLimiter = new SlidingWindow(LIMITS.perConnPerMin, 60_000);
   private peers = new Set<Peer>();
   private sweeper?: ReturnType<typeof setInterval>;
+  readonly metrics: Metrics;
+  private log: LogFn;
 
-  constructor(private opts: HubOptions = {}) {}
+  constructor(private opts: HubOptions = {}) {
+    this.metrics = new Metrics(() => this.now());
+    this.log = opts.log ?? nullLogger;
+  }
   private now(): number { return (this.opts.now ?? Date.now)(); }
 
   connect(conn: Conn, ip: string): Session {
@@ -52,13 +61,13 @@ export class Hub {
   sweep(): void {
     const now = this.now();
     for (const w of [...this.workers.values()]) {
-      if (now - w.lastSeen > HEARTBEAT_TIMEOUT_MS) this.drop(w.peer, 1001, "heartbeat timeout");
+      if (now - w.lastSeen > HEARTBEAT_TIMEOUT_MS) { this.log("warn", "worker_heartbeat_timeout", { worker: w.id, silentMs: now - w.lastSeen }); this.metrics.inc("worker_heartbeat_timeouts"); this.drop(w.peer, 1001, "heartbeat timeout"); }
     }
     for (const j of [...this.queue]) {
       if (now - j.queuedAt > LIMITS.queueTimeoutMs) {
         this.queue.splice(this.queue.indexOf(j), 1);
         j.client.job = undefined;
-        this.send(j.client.peer, { type: "error", code: "timeout", message: "No donor was free in time. Try again." });
+        this.reportError(j, "timeout", "No donor was free in time. Try again.");
       }
     }
     this.ipLimiter.sweep(now); this.connLimiter.sweep(now);
@@ -77,7 +86,42 @@ export class Hub {
     };
   }
 
+  /** Operational snapshot for /api/status. Contains no prompts, replies or IP addresses. */
+  status() {
+    const now = this.now(), m = this.metrics;
+    const ws = [...this.workers.values()];
+    const healthy = ws.filter((w) => isHealthy(w, now));
+    const w5 = m.windowStats();
+    return {
+      ok: true,
+      uptimeSeconds: Math.round((now - m.startedAt) / 1000),
+      workers: {
+        connected: ws.length, healthy: healthy.length, busy: healthy.filter((w) => w.inflight > 0).length,
+        byModel: MODELS.map((x) => ({ id: x.id, label: x.label, healthy: healthy.filter((w) => w.model === x.id).length })).filter((x) => x.healthy > 0),
+      },
+      clients: this.clients.size,
+      queueDepth: this.queue.length,
+      inflight: this.jobs.size,
+      requests: { total: m.counters.chat_requests ?? 0, completed: m.counters.chat_completed ?? 0, serviceErrors: m.counters.chat_service_errors ?? 0, clientErrors: m.counters.chat_client_errors ?? 0, failovers: m.counters.failovers ?? 0, cancelled: m.counters.chat_cancelled ?? 0 },
+      errorsByCode: { ...m.errorsByCode },
+      window: w5,
+      latencyMs: { queueWait: m.queueWait.summary(), timeToFirstToken: m.ttft.summary(), request: m.e2e.summary() },
+    };
+  }
+  prometheus(): string {
+    const s = this.status();
+    return toPrometheus(this.metrics, {
+      workers_connected: s.workers.connected, workers_healthy: s.workers.healthy, workers_busy: s.workers.busy,
+      clients_connected: s.clients, queue_depth: s.queueDepth, jobs_inflight: s.inflight, uptime_seconds: s.uptimeSeconds,
+    });
+  }
+
   // ---------- internals ----------
+  private reportError(job: Job, code: string, message: string): void {
+    this.metrics.recordError(code);
+    this.log(code === "bad_request" ? "info" : "warn", "request_failed", { job: job.id, model: job.model, code, attempts: job.attempts, worker: job.worker?.id });
+    this.send(job.client.peer, { type: "error", code, message });
+  }
   private ensureSweeper(): void {
     if (!this.sweeper) this.sweeper = setInterval(() => this.sweep(), 5_000);
   }
@@ -112,6 +156,7 @@ export class Hub {
       if (this.count(this.workers.values(), peer.ip) >= LIMITS.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "Too many donor tabs from your network" }); return this.drop(peer, 1008, "too many workers"); }
       const w: WorkerEntry = { id: peer.id, model: m.model, inflight: 0, maxConcurrent: 1, latencyMs: 1000, lastSeen: this.now(), peer };
       peer.role = "worker"; peer.worker = w; this.workers.set(w.id, w);
+      this.metrics.inc("workers_registered"); this.log("info", "worker_joined", { worker: w.id, model: w.model });
       this.send(peer, { type: "registered", id: w.id });
       this.broadcastStats(); this.dispatch();
     } else if (m.role === "client") {
@@ -133,7 +178,12 @@ export class Hub {
     const c = peer.client!;
     if (m.type === "cancel") { if (c.job) this.cancelJob(c.job, "cancelled"); return; }
     if (m.type !== "chat") return;
-    const err = (code: string, message: string, extra: object = {}) => this.send(peer, { type: "error", code, message, ...extra });
+    this.metrics.inc("chat_requests");
+    const err = (code: string, message: string, extra: object = {}) => {
+      this.metrics.recordError(code);
+      this.log("info", "request_rejected", { peer: peer.id, code });
+      this.send(peer, { type: "error", code, message, ...extra });
+    };
     if (c.job) return err("busy", "Wait for the current answer to finish.");
     if (typeof m.model !== "string" || !MODEL_IDS.has(m.model)) return err("bad_model", "Unknown model");
     const v = validateChat(m);
@@ -146,8 +196,9 @@ export class Hub {
     if (inflight >= LIMITS.maxInflightPerIp) return err("rate_limited", "Too many requests in progress.");
     if (![...this.workers.values()].some((w) => w.model === m.model && isHealthy(w, now))) return err("no_workers", "No donors are online for this model right now.");
     if (this.queue.length >= LIMITS.queueMax) return err("busy", "The queue is full. Try again soon.");
-    const job: Job = { id: crypto.randomUUID(), client: c, model: m.model, messages: v.messages, queuedAt: now, dispatchedAt: 0, gotFirst: false, chars: 0, attempts: 0 };
+    const job: Job = { id: crypto.randomUUID(), client: c, model: m.model, messages: v.messages, queuedAt: now, dispatchedAt: 0, gotFirst: false, chars: 0, attempts: 0, tried: new Set(), firstAt: 0 };
     c.job = job; this.queue.push(job);
+    this.log("info", "job_queued", { job: job.id, model: job.model, queueDepth: this.queue.length });
     this.send(peer, { type: "queued", position: this.queue.length });
     this.dispatch();
   }
@@ -156,12 +207,15 @@ export class Hub {
     const now = this.now();
     for (let i = 0; i < this.queue.length; ) {
       const j = this.queue[i];
-      const w = pickWorker(this.workers.values(), j.model, now);
+      const w = pickWorker(this.workers.values(), j.model, now, j.tried);
       if (!w) { i++; continue; }
       this.queue.splice(i, 1);
       w.inflight++; j.worker = w; j.dispatchedAt = now; j.gotFirst = false; j.chars = 0;
       this.jobs.set(j.id, j);
-      j.timer = setTimeout(() => this.failJob(j, "timeout", "The donor took too long."), LIMITS.jobTimeoutMs);
+      this.metrics.queueWait.observe(now - j.queuedAt);
+      // Stuck-worker guard: a donor that never produces a first token is retried elsewhere.
+      j.timer = setTimeout(() => this.retryOrFail(j, "timeout", "The donor took too long."), LIMITS.firstTokenTimeoutMs);
+      this.log("info", "job_dispatched", { job: j.id, worker: w.id, model: j.model, queueWaitMs: now - j.queuedAt, attempt: j.attempts });
       this.send(w.peer, { type: "job", id: j.id, messages: [{ role: "system", content: SYSTEM_PROMPT }, ...j.messages], maxTokens: LIMITS.maxOutputTokens });
       this.send(j.client.peer, { type: "routed" });
     }
@@ -177,36 +231,71 @@ export class Hub {
     if (m.type === "delta") {
       if (typeof m.text !== "string") return;
       const text = m.text.slice(0, LIMITS.maxDeltaChars);
-      if (!job.gotFirst) { job.gotFirst = true; updateLatency(w, this.now() - job.dispatchedAt); }
+      if (!job.gotFirst) {
+        const t = this.now(); job.gotFirst = true; job.firstAt = t; updateLatency(w, t - job.dispatchedAt);
+        this.metrics.ttft.observe(t - job.dispatchedAt);
+        if (job.timer) clearTimeout(job.timer);
+        job.timer = setTimeout(() => this.failJob(job, "timeout", "The donor took too long."), LIMITS.jobTimeoutMs);
+      }
       job.chars += text.length;
       this.send(job.client.peer, { type: "delta", text });
-      if (job.chars > LIMITS.maxOutputChars) { this.send(w.peer, { type: "cancel", id: job.id }); this.finish(job); this.send(job.client.peer, { type: "done", truncated: true }); }
+      if (job.chars > LIMITS.maxOutputChars) { this.send(w.peer, { type: "cancel", id: job.id }); this.complete(job, { truncated: true }); }
     } else if (m.type === "done") {
       const tps = typeof m.tokensPerSec === "number" && isFinite(m.tokensPerSec) ? Math.max(0, Math.min(1000, m.tokensPerSec)) : undefined;
-      this.finish(job); this.send(job.client.peer, { type: "done", tokensPerSec: tps });
+      this.complete(job, { tokensPerSec: tps });
     } else if (m.type === "error") {
-      this.failJob(job, "worker_error", "The donor's browser hit an error. Try again.");
+      this.retryOrFail(job, "worker_error", "The donor's browser hit an error. Try again.");
     }
   }
 
-  /** Release a running job's resources. Does not notify the client. */
-  private finish(job: Job): void {
+  /** Detach a running job from its worker without touching the client. */
+  private release(job: Job): void {
     if (job.timer) clearTimeout(job.timer);
     this.jobs.delete(job.id);
     if (job.worker) job.worker.inflight = Math.max(0, job.worker.inflight - 1);
     job.worker = undefined;
+  }
+  /** Release a running job's resources. Does not notify the client. */
+  private finish(job: Job): void {
+    this.release(job);
     job.client.job = undefined;
     this.dispatch();
   }
+  private complete(job: Job, extra: { tokensPerSec?: number; truncated?: boolean }): void {
+    const now = this.now(), wid = job.worker?.id;
+    this.metrics.e2e.observe(now - job.queuedAt); this.metrics.recordSuccess();
+    if (extra.truncated) this.metrics.inc("chat_truncated");
+    this.log("info", "job_done", { job: job.id, worker: wid, model: job.model, ttftMs: job.firstAt ? job.firstAt - job.dispatchedAt : null, totalMs: now - job.queuedAt, chars: job.chars, attempts: job.attempts, ...extra });
+    this.finish(job); this.send(job.client.peer, { type: "done", ...extra });
+  }
   private failJob(job: Job, code: string, message: string): void {
-    if (job.worker) this.send(job.worker.peer, { type: "cancel", id: job.id });
-    const client = job.client; this.finish(job);
-    this.send(client.peer, { type: "error", code, message });
+    const w = job.worker;
+    if (w) this.send(w.peer, { type: "cancel", id: job.id });
+    this.finish(job);
+    job.worker = w; this.reportError(job, code, message); job.worker = undefined;
+  }
+  /** Worker-side fault. Retry (from scratch) on a different donor, up to LIMITS.maxRetries; then tell the user. */
+  private retryOrFail(job: Job, code: string, message: string): void {
+    if (job.attempts >= LIMITS.maxRetries) return this.failJob(job, code, message);
+    const w = job.worker;
+    if (w) { this.send(w.peer, { type: "cancel", id: job.id }); job.tried.add(w.id); }
+    this.release(job);
+    this.requeue(job, code);
+    this.dispatch();
+  }
+  private requeue(job: Job, reason: string): void {
+    const midStream = job.gotFirst;
+    job.attempts++; this.queue.unshift(job);
+    this.metrics.inc("failovers"); if (midStream) this.metrics.inc("failovers_mid_stream");
+    this.log("warn", "job_failover", { job: job.id, model: job.model, reason, attempt: job.attempts, midStream });
+    if (midStream) { job.gotFirst = false; job.chars = 0; this.send(job.client.peer, { type: "restart" }); } // client discards the partial answer
+    this.send(job.client.peer, { type: "queued", position: 1, retry: true });
   }
   private cancelJob(job: Job, _why: string): void {
     const qi = this.queue.indexOf(job);
-    if (qi >= 0) { this.queue.splice(qi, 1); job.client.job = undefined; this.send(job.client.peer, { type: "done", cancelled: true }); return; }
+    if (qi >= 0) { this.queue.splice(qi, 1); job.client.job = undefined; this.metrics.inc("chat_cancelled"); this.send(job.client.peer, { type: "done", cancelled: true }); return; }
     if (job.worker) this.send(job.worker.peer, { type: "cancel", id: job.id });
+    this.metrics.inc("chat_cancelled");
     const client = job.client; this.finish(job);
     this.send(client.peer, { type: "done", cancelled: true });
   }
@@ -216,17 +305,13 @@ export class Hub {
     const role = peer.role; peer.role = "closed"; this.peers.delete(peer);
     if (role === "worker" && peer.worker) {
       const w = peer.worker; this.workers.delete(w.id);
+      this.metrics.inc("workers_lost"); this.log("info", "worker_left", { worker: w.id, model: w.model, inflight: w.inflight });
       for (const j of [...this.jobs.values()]) {
         if (j.worker !== w) continue;
         if (j.timer) clearTimeout(j.timer);
-        this.jobs.delete(j.id); j.worker = undefined;
-        if (!j.gotFirst && j.attempts < 1) { // failover: nothing was sent yet, so retry on another donor
-          j.attempts++; this.queue.unshift(j);
-          this.send(j.client.peer, { type: "queued", position: 1, retry: true });
-        } else {
-          j.client.job = undefined;
-          this.send(j.client.peer, { type: "error", code: "worker_lost", message: "The donor went offline mid-answer. Try again." });
-        }
+        this.jobs.delete(j.id); j.worker = undefined; j.tried.add(w.id);
+        if (j.attempts < LIMITS.maxRetries) this.requeue(j, "worker_lost"); // retry on another donor; a partial answer is discarded via "restart"
+        else { j.client.job = undefined; this.reportError(j, "worker_lost", "The donor went offline mid-answer. Try again."); }
       }
       this.broadcastStats(); this.dispatch();
     } else if (role === "client" && peer.client) {
