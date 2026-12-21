@@ -1,0 +1,22 @@
+# Your own private GPU cluster server.
+#   LAN_HOST=192.168.1.20 docker compose up -d      devices on your network join over HTTPS (port 8443)
+#   docker compose --profile tunnel up              also opens a public HTTPS address (look for trycloudflare.com in the output)
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      LAN_HOST: ${LAN_HOST:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+    ports:
+      - "127.0.0.1:8080:8080" # plain HTTP, this computer only
+      - "8443:8443"
+    volumes:
+      - data:/data
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    command: tunnel --no-autoupdate --url http://app:8080
+    depends_on: [app]
+volumes:
+  data:

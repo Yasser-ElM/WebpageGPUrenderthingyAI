@@ -1,5 +1,5 @@
 {
-  "name": "webgpu-gpu-share",
+  "name": "webpagegpurenderthingyai", // the Worker connected to this repo in the Cloudflare dashboard
   "main": "worker/src/index.ts",
   "compatibility_date": "2026-12-01",
   "assets": {
@@ -10,5 +10,11 @@
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "HubDO" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HubDO"] }],
   "observability": { "enabled": true },
-  "vars": { "TURNSTILE_SITEKEY": "" }
+  "vars": { "TURNSTILE_SITEKEY": "" },
+  // Pull request builds run `wrangler preview`, which does not inherit bindings or vars. Each preview
+  // gets its own empty Durable Object storage, separate from the live site.
+  "previews": {
+    "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "HubDO" }] },
+    "vars": { "TURNSTILE_SITEKEY": "" }
+  }
 }

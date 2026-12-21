@@ -1,17 +1,8 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Status</title><link rel="stylesheet" href="/style.css">
-<style>
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.6rem;margin:1rem 0}
-.tile{border:1px solid #8884;border-radius:8px;padding:.6rem .8rem}
-.tile b{display:block;font-size:1.5rem;font-variant-numeric:tabular-nums}
-.tile span{font-size:.8rem;opacity:.75}
-table{border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:.25rem .8rem .25rem 0;text-align:left}
-#badge{display:inline-block;padding:.15rem .6rem;border-radius:99px;font-weight:600}
-.ok{background:#1a7f3722;color:#1a7f37}.warn{background:#9a670022;color:#9a6700}.bad{background:#cf222e22;color:#cf222e}
-svg{width:100%;height:60px}
-</style></head><body>
-<h1>System status <span id="badge">...</span></h1>
-<p><a href="/">Chat</a> · <a href="/donate">Donate</a> · refreshes every 5 s · <span id="updated"></span></p>
+<style>svg{width:100%;height:60px}</style></head><body><main>
+<h1>Public network status <span id="badge" class="badge">...</span></h1>
+<p class="mute small">Refreshes every 5 s · <span id="updated"></span></p>
 <div class="grid" id="tiles"></div>
 <h2>Latency (last 1,000 requests)</h2>
 <table id="lat"></table>
@@ -19,9 +10,9 @@ svg{width:100%;height:60px}
 <svg id="spark" viewBox="0 0 300 60" preserveAspectRatio="none"><polyline id="line" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
 <h2>Donors by model</h2><table id="models"></table>
 <h2>Errors by code</h2><table id="errs"></table>
-<footer><a href="/privacy">Privacy &amp; terms</a> · <a href="/metrics">/metrics</a> · <a href="/healthz">/healthz</a></footer>
+<footer><a href="/privacy">Privacy &amp; terms</a> · <a href="/metrics">/metrics</a> · <a href="/healthz">/healthz</a></footer></main>
 <script type="module">
-const $ = (id) => document.getElementById(id);
+import { $ } from "/app.js";
 const hist = [];
 const fmtMs = (v) => (v == null ? "–" : v >= 1000 ? (v / 1000).toFixed(2) + " s" : v + " ms");
 const fmtUp = (s) => (s >= 3600 ? Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " m" : s >= 60 ? Math.floor(s / 60) + " m" : s + " s");
@@ -31,7 +22,7 @@ async function tick() {
     const s = await (await fetch("/api/status", { cache: "no-store" })).json();
     const er = s.window.errorRate;
     const state = s.workers.healthy === 0 ? ["No donors online", "warn"] : er != null && er > 0.1 ? ["Degraded", "bad"] : ["Operational", "ok"];
-    $("badge").textContent = state[0]; $("badge").className = state[1];
+    $("badge").textContent = state[0]; $("badge").className = "badge " + state[1];
     const t = [[s.workers.healthy, "healthy donors"], [s.workers.busy, "busy now"], [s.queueDepth, "queued"], [s.clients, "chat tabs"], [s.requests.completed, "answers served"], [er == null ? "–" : (er * 100).toFixed(1) + "%", "error rate, 5 min"], [s.requests.failovers, "failovers"], [fmtUp(s.uptimeSeconds), "uptime"]];
     $("tiles").innerHTML = t.map(([v, l]) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`).join("");
     const L = s.latencyMs;
@@ -42,7 +33,7 @@ async function tick() {
     const max = Math.max(5, ...hist);
     $("line").setAttribute("points", hist.map((v, i) => `${(i / 59) * 300},${58 - (v / max) * 56}`).join(" "));
     $("updated").textContent = "updated " + new Date().toLocaleTimeString();
-  } catch { $("badge").textContent = "Unreachable"; $("badge").className = "bad"; }
+  } catch { $("badge").textContent = "Unreachable"; $("badge").className = "badge bad"; }
 }
 tick(); setInterval(tick, 5000);
 </script></body></html>
