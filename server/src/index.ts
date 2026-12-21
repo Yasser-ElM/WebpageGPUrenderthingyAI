@@ -6,11 +6,13 @@ import { WebSocketServer } from "ws";
 import { Hub } from "../../shared/hub.js";
 import { LIMITS } from "../../shared/limits.js";
 import { MODELS } from "../../shared/models.js";
+import { handleOps } from "../../shared/ops.js";
+import { jsonLogger } from "../../shared/log.js";
 
 const PORT = Number(process.env.PORT ?? 8080);
 const WEB_DIR = path.resolve(import.meta.dirname, "../../web");
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
-const hub = new Hub(); // no Turnstile locally
+const hub = new Hub({ log: process.env.QUIET ? undefined : jsonLogger() }); // no Turnstile locally
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://x");
@@ -19,6 +21,8 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ models: MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars } }));
     return;
   }
+  const ops = handleOps(hub, url.pathname, req.headers.authorization ?? null, process.env.METRICS_TOKEN);
+  if (ops) { res.writeHead(ops.status, ops.headers); res.end(ops.body); return; }
   let rel = url.pathname === "/" ? "/index.html" : url.pathname;
   if (!path.extname(rel)) rel += ".html"; // /donate -> donate.html (matches Cloudflare behavior)
   const p = path.join(WEB_DIR, path.normalize(rel));

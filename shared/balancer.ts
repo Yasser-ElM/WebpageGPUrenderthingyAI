@@ -20,10 +20,11 @@ export function isHealthy(w: WorkerInfo, now: number): boolean {
 }
 
 /** Pick the healthiest, least-loaded worker for a model. Returns undefined if none is free. */
-export function pickWorker<T extends WorkerInfo>(workers: Iterable<T>, model: string, now = Date.now()): T | undefined {
+export function pickWorker<T extends WorkerInfo>(workers: Iterable<T>, model: string, now = Date.now(), exclude?: ReadonlySet<string>): T | undefined {
   let best: T | undefined;
   for (const w of workers) {
     if (w.model !== model) continue;
+    if (exclude?.has(w.id)) continue; // a worker that already failed this job
     if (!isHealthy(w, now)) continue;
     if (w.inflight >= w.maxConcurrent) continue;
     if (!best || score(w) < score(best)) best = w;

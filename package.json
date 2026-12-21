@@ -7,7 +7,9 @@
     "dev": "tsx server/src/index.ts",
     "dev:cf": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "tsx --test shared/hub.test.ts",
+    "loadtest": "tsx scripts/loadtest.ts",
+    "smoke": "tsx scripts/smoke.ts",
+    "test": "tsx --test shared/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit"
   },
   "dependencies": { "ws": "^8.18.0" },
