@@ -8,7 +8,7 @@ Audience: whoever is on call for this service (today: the owner). Everything her
 | Worker | Routes HTTP, checks WebSocket `Origin`, serves static pages | `worker/src/index.ts` |
 | Durable Object `HubDO` ("main") | The public network's coordinator: queue, balancer, limits, metrics. State is in memory only | `shared/hub.ts` |
 | Durable Objects `HubDO` ("room:<id>") | One per private cluster. Log lines carry `room`. Only the name, key hashes and dates are stored | `shared/rooms.ts` |
-| Donor tabs | Browsers running WebLLM. Untrusted, come and go | `web/donate.html` |
+| Donor tabs | Browsers running WebLLM. Untrusted, come and go | `web/engine.js` |
 | Status page | Live view of the coordinator | `/status` (reads `/api/status`, public network only) |
 
 Because state is in memory, **a deploy or Durable Object restart drops every WebSocket**. Donor tabs and chat tabs reconnect on their own (donors back off 2 s, 4 s ... 30 s); in-flight answers fail once. Deploy in quiet hours when you can.
@@ -55,7 +55,7 @@ Start with `/healthz` and `/api/status`, then pick the row that matches.
 **B. Up, but `ready:false` / "No donors online"**
 1. This is a supply problem, not a bug, unless it follows a deploy. After a restart, donors take up to 30 s to reconnect.
 2. `worker_heartbeat_timeout` logs in bulk mean donors' networks are dropping; `worker_left` right after `worker_joined` means registration is being rejected (check for `too_many_workers` or `bad_model`; a model removed from `shared/models.ts` breaks donors on the old page).
-3. Recruit donors: open `/donate` yourself (`?mock=1` for a no-GPU test).
+3. Recruit people to share: open `/share` yourself (`?mock=1` for a no-GPU test).
 
 **C. Chat requests fail: high error rate**
 1. `/api/status` > `errorsByCode`.
@@ -83,7 +83,7 @@ Rate limiter maps are swept every 5 s; queue is capped. If `clients_connected` i
 ## Routine checks (weekly)
 - `/status`: error rate over a week of normal use should be near 0 outside donor churn.
 - Cloudflare usage vs free-plan limits.
-- `npm audit` and dependency updates (`@mlc-ai/web-llm` is pinned in `web/donate.html`; re-test model ids when changing it).
+- `npm audit` and dependency updates (`@mlc-ai/web-llm` is pinned in `web/engine.js`; re-test model ids when changing it).
 - Re-run `npm run loadtest` after changes to `shared/hub.ts` and compare with `docs/loadtest-results.md`.
 
 ## Alerts (suggested, not configured)

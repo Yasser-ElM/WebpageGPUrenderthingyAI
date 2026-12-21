@@ -57,6 +57,19 @@ test("truncates runaway output", async () => {
   for (let i = 0; i < 4; i++) w.s.message(JSON.stringify({ type: "delta", id, text: "a".repeat(1500) }));
   assert.equal(c.c.last("done").truncated, true); assert.ok(w.c.last("cancel")); dispose(w, c);
 });
+test("a reasoning model gets a longer answer, no system prompt, and reports hitting its limit", async () => {
+  const big = MODELS.find((m) => m.thinks)!;
+  const hub = new Hub(); const w = worker(hub, "1.1.1.1", big.id), small = worker(hub, "2.2.2.2"); const c = await client(hub), c2 = await client(hub, "8.8.8.8");
+  chat(c2); assert.equal(small.c.last("job").maxTokens, 400);
+  chat(c, "hi", big.id); const job = w.c.last("job");
+  assert.equal(job.maxTokens, 2048); assert.deepEqual(job.messages, [{ role: "user", content: "hi" }]);
+  for (let i = 0; i < 4; i++) w.s.message(JSON.stringify({ type: "delta", id: job.id, text: "a".repeat(1500) }));
+  assert.equal(c.c.last("done"), undefined);
+  w.s.message(JSON.stringify({ type: "done", id: job.id, truncated: true })); assert.equal(c.c.last("done").truncated, true);
+  chat(c, "again", big.id); const id = w.c.last("job").id;
+  for (let i = 0; i < 9; i++) w.s.message(JSON.stringify({ type: "delta", id, text: "a".repeat(1500) }));
+  assert.ok(w.c.last("cancel")); assert.equal(c.c.all("done").length, 2); dispose(w, small, c, c2);
+});
 test("limits workers per ip and rejects unknown models", async () => {
   const hub = new Hub(); const ws = [1, 2, 3, 4].map(() => worker(hub));
   const extra = worker(hub); assert.ok(extra.c.closed);

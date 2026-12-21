@@ -17,7 +17,7 @@ Needs Node.js 22 or newer, or Docker.
 - **By hand:** `npm install`, then `npm start` (or `npm run start:server` to not open a browser)
 - **Docker:** `LAN_HOST=<your computer's address> docker compose up -d`. In Windows PowerShell: `$env:LAN_HOST="192.168.1.20"; docker compose up -d`
 
-Then use the web page for everything: open `http://localhost:8080`, create a cluster, and open its invite link or QR code on other devices.
+Then use the web page for everything: open `http://localhost:8080`, create a cluster, and open its invite link on other devices.
 
 ## Why HTTPS, and the certificate warning
 Browsers only expose WebGPU on `https://` or `localhost`. So self-host mode opens two ports:

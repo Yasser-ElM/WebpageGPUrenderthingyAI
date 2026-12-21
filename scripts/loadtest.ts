@@ -176,7 +176,7 @@ const scenarios: Record<string, () => Promise<Result>> = {
 let child: ChildProcess | undefined;
 async function main() {
   if (!flag("no-spawn")) {
-    child = spawn(process.execPath, ["--import", "tsx", "server/src/index.ts"], { env: { ...process.env, PORT: String(PORT), TRUST_PROXY: "1", QUIET: "1" }, stdio: ["ignore", "ignore", "inherit"] });
+    child = spawn(process.execPath, ["--import", "tsx", "server/src/index.ts"], { env: { ...process.env, CREDITS: "off", PORT: String(PORT), TRUST_PROXY: "1", QUIET: "1" }, stdio: ["ignore", "ignore", "inherit"] });
     for (let i = 0; i < 50; i++) { try { await fetch(`${HTTP}/healthz`); break; } catch { await sleep(200); } }
   }
   const only = opt("only", "");

@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { WebSocketServer } from "ws";
+import { AccountLimits, Accounts, FREE_PER_DAY, handleAccount } from "../../shared/accounts.js";
 import { Hub } from "../../shared/hub.js";
 import { LIMITS } from "../../shared/limits.js";
 import { MODELS } from "../../shared/models.js";
@@ -36,7 +37,14 @@ const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js
 const SECURITY_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY" }; // keep in step with web/_headers
 
 const log = process.env.QUIET ? undefined : jsonLogger();
-const hub = new Hub({ log }); // public network; no Turnstile locally
+// `npm run dev` only: accounts live in memory and vanish on restart. CREDITS=off removes the daily limits (load test).
+let accounts: Accounts | undefined;
+if (!SELF_HOST && process.env.CREDITS !== "off") {
+  const { DatabaseSync } = await import("node:sqlite"); const db = new DatabaseSync(":memory:");
+  accounts = new Accounts((q, ...p) => db.prepare(q).all(...p));
+}
+const accountLimits = new AccountLimits();
+const hub = new Hub({ log, credits: accounts }); // public network; no Turnstile locally
 const rooms = new RoomStore(DATA_DIR, log);
 setInterval(() => void rooms.expire(), 3600_000).unref();
 
@@ -56,13 +64,17 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   const url = new URL(req.url ?? "/", "http://x");
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
   const json = (o: unknown) => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
-  if (url.pathname === "/api/config") return json({ mode: SELF_HOST ? "self-host" : "hosted", publicNetwork: !SELF_HOST, models: MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars } });
+  if (url.pathname === "/api/config") return json({ mode: SELF_HOST ? "self-host" : "hosted", publicNetwork: !SELF_HOST, models: MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars }, credits: accounts ? FREE_PER_DAY : null });
   if (SELF_HOST && url.pathname === "/healthz") return json({ ok: true, clusters: rooms.size, uptimeSeconds: Math.round(process.uptime()) });
+  if (accounts && /^\/api\/account(\/|$)/.test(url.pathname)) {
+    const a = await handleAccount({ method: req.method ?? "GET", pathname: url.pathname, origin: `http://${req.headers.host}`, originHeader: req.headers.origin ?? null, cookie: req.headers.cookie ?? null, contentType: req.headers["content-type"] ?? null, ip: ipOf(req), body: () => readBody(req) }, accounts, accountLimits);
+    res.writeHead(a.status, a.headers); res.end(a.body); return;
+  }
   const r = await handleRooms({ method: req.method ?? "GET", pathname: url.pathname, authorization: req.headers.authorization ?? null, contentType: req.headers["content-type"] ?? null, body: () => readBody(req) }, rooms.backend(ipOf(req), inviteOrigins))
     ?? (SELF_HOST ? null : handleOps(hub, url.pathname, req.headers.authorization ?? null, process.env.METRICS_TOKEN));
   if (r) { res.writeHead(r.status, r.headers); res.end(r.body); return; }
   let rel = url.pathname === "/" ? "/index.html" : url.pathname;
-  if (!path.extname(rel)) rel += ".html"; // /donate -> donate.html (matches Cloudflare behavior)
+  if (!path.extname(rel)) rel += ".html"; // /share -> share.html (matches Cloudflare behavior)
   const p = path.join(WEB_DIR, path.normalize(rel));
   if (!p.startsWith(WEB_DIR + path.sep) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) { res.writeHead(404).end("not found"); return; }
   res.writeHead(200, { "content-type": MIME[path.extname(p)] ?? "application/octet-stream" });
@@ -75,17 +87,18 @@ function attach(server: http.Server | https.Server): void {
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://x");
     if (url.pathname !== "/ws") { socket.destroy(); return; }
-    wss.handleUpgrade(req, socket, head, (ws) => {
+    const who = accounts ? accounts.fromCookie(req.headers.cookie ?? null) : Promise.resolve(undefined);
+    void who.then((account) => wss.handleUpgrade(req, socket, head, (ws) => {
       const conn = { send: (d: string) => ws.send(d), close: (c?: number, r?: string) => ws.close(c, r) };
       ws.on("error", () => ws.terminate()); // "close" always follows
       const id = url.searchParams.get("room");
       if (id === null && SELF_HOST) return refuse(conn, "no_public");
       const target = id === null ? hub : rooms.get(id)?.hub; // a connection that names a room never falls back to the public hub
       if (!target) return refuse(conn, "no_room");
-      const s = target.connect(conn, ipOf(req));
+      const s = target.connect(conn, ipOf(req), id === null ? account : undefined);
       ws.on("message", (d) => s.message(d.toString()));
       ws.on("close", () => s.close());
-    });
+    }));
   });
 }
 function listen(server: http.Server | https.Server, port: number, host: string | undefined, setting: string): Promise<void> {

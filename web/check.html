@@ -1,9 +1,10 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>WebGPU check</title><link rel="stylesheet" href="/style.css"></head><body><main><h1>Can this device run models?</h1><pre id="o"></pre></main>
+<title>Device check</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body><main><h1>Can this device run models?</h1><pre id="o"></pre></main>
 <script type="module">
-import "/app.js";
+import { deviceMemory, suggested, tierName } from "/app.js";
 const o = document.getElementById("o"), log = (s) => (o.textContent += s + "\n");
-log("Device memory (rounded, max 8): " + (navigator.deviceMemory ?? "unknown") + " GB");
+log("Device memory: " + (deviceMemory ? `about ${deviceMemory} GB${deviceMemory === 8 ? " (some browsers never report more than 8)" : ""}` : "unknown"));
+log(`Suggested model: ${tierName(suggested)} (${suggested.label}, for ${suggested.ramGB} GB of RAM or more)`);
 if (!navigator.gpu) log(isSecureContext ? "WebGPU: NOT available" : "WebGPU: blocked, because this page is not on https:// or localhost");
 else {
   const a = await navigator.gpu.requestAdapter();
@@ -11,6 +12,7 @@ else {
   else {
     const i = a.info ?? {};
     log("WebGPU: available. Adapter: " + [i.vendor, i.architecture, i.description].filter(Boolean).join(" / "));
+    log("16-bit GPU maths (needed by every model here): " + (a.features.has("shader-f16") ? "yes" : "NO"));
     log("maxBufferSize: " + (a.limits.maxBufferSize / 2**20 | 0) + " MB");
     log("maxStorageBufferBindingSize: " + (a.limits.maxStorageBufferBindingSize / 2**20 | 0) + " MB");
   }

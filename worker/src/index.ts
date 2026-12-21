@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { AccountLimits, Accounts, FREE_PER_DAY, handleAccount } from "../../shared/accounts.js";
 import { Hub } from "../../shared/hub.js";
 import { LIMITS, SlidingWindow } from "../../shared/limits.js";
 import { MODELS } from "../../shared/models.js";
@@ -28,9 +29,9 @@ export default {
     const main = () => env.HUB.getByName("main");       // the public network
     const room = (id: string) => env.HUB.getByName(`room:${id}`); // one Durable Object per private cluster
     if (url.pathname === "/api/config") {
-      return Response.json({ mode: "hosted", publicNetwork: true, models: MODELS, turnstileSiteKey: env.TURNSTILE_SITEKEY || null, limits: { maxPromptChars: LIMITS.maxPromptChars } }, { headers: { "cache-control": "no-store" } });
+      return Response.json({ mode: "hosted", publicNetwork: true, models: MODELS, turnstileSiteKey: env.TURNSTILE_SITEKEY || null, limits: { maxPromptChars: LIMITS.maxPromptChars }, credits: FREE_PER_DAY }, { headers: { "cache-control": "no-store" } });
     }
-    if (url.pathname === "/healthz" || url.pathname === "/api/status" || url.pathname === "/metrics") {
+    if (url.pathname === "/healthz" || url.pathname === "/api/status" || url.pathname === "/metrics" || url.pathname === "/api/account" || url.pathname.startsWith("/api/account/")) {
       return main().fetch(request); // answered by the Durable Object, which owns the state
     }
     if (url.pathname === "/ws") {
@@ -67,21 +68,26 @@ const NO_ROOM: Fail = { ok: false, code: "no_room" };
 
 /**
  * One class, two uses: the instance named "main" is the public network, and "room:<id>" is a
- * private cluster. WebSockets terminate here and live state is in memory; the only thing stored is
- * a cluster's record (name, key hashes, dates).
+ * private cluster. WebSockets terminate here and live state is in memory. Stored: a cluster's record
+ * (name, key hashes, dates), and in "main" the accounts and credits, in its own SQLite database.
  */
 export class HubDO extends DurableObject<Env> {
   private hub: Hub;
   private room: PrivateRoom | null = null;
+  private book?: Accounts;
+  private accountLimits = new AccountLimits();
   private roomQuota = new SlidingWindow(ROOM_CREATE_PER_HOUR, 3600_000);
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.hub = new Hub({ log: jsonLogger(), verifyHuman: env.TURNSTILE_SECRET ? (token, ip) => verifyTurnstile(env.TURNSTILE_SECRET!, token, ip) : undefined });
+    // Opened on first use, so private clusters never get account tables.
+    const book = () => this.accounts();
+    this.hub = new Hub({ credits: { view: (p) => book().view(p), charge: (p, c) => book().charge(p, c), refund: (p, r) => book().refund(p, r), earn: (a, n) => book().earn(a, n) }, log: jsonLogger(), verifyHuman: env.TURNSTILE_SECRET ? (token, ip) => verifyTurnstile(env.TURNSTILE_SECRET!, token, ip) : undefined });
     ctx.blockConcurrencyWhile(async () => {
       const rec = await ctx.storage.get<RoomRecord>("room");
       if (rec) this.room = this.open(rec);
     });
   }
+  private accounts(): Accounts { return (this.book ??= new Accounts((q, ...p) => this.ctx.storage.sql.exec(q, ...p).toArray())); }
   private open(rec: RoomRecord): PrivateRoom {
     return new PrivateRoom(rec, async (r) => {
       if (r) await this.ctx.storage.put("room", r);
@@ -107,17 +113,26 @@ export class HubDO extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    if (url.pathname.startsWith("/api/account")) {
+      const r = await handleAccount({
+        method: request.method, pathname: url.pathname, origin: url.origin, originHeader: request.headers.get("Origin"), cookie: request.headers.get("Cookie"), contentType: request.headers.get("Content-Type"), ip,
+        body: async () => { if (Number(request.headers.get("Content-Length") ?? Infinity) > LIMITS.maxFrameChars) throw new Error("too big"); return request.text(); },
+      }, this.accounts(), this.accountLimits);
+      return new Response(r.body, { status: r.status, headers: r.headers });
+    }
     if (url.pathname !== "/ws") {
       const r = handleOps(this.hub, url.pathname, request.headers.get("Authorization"), this.env.METRICS_TOKEN);
       return r ? new Response(r.body, { status: r.status, headers: r.headers }) : new Response("not found", { status: 404 });
     }
+    const account = url.searchParams.has("room") ? undefined : await this.accounts().fromCookie(request.headers.get("Cookie"));
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
     const conn = { send: (d: string) => server.send(d), close: (c?: number, r?: string) => server.close(c, r) };
     // A connection that names a room never falls back to the public hub.
     const hub = url.searchParams.has("room") ? this.room?.hub : this.hub;
     if (!hub) { refuse(conn, "no_room"); return new Response(null, { status: 101, webSocket: client }); }
-    const session = hub.connect(conn, request.headers.get("CF-Connecting-IP") ?? "unknown");
+    const session = hub.connect(conn, ip, account);
     server.addEventListener("message", (e) => session.message(typeof e.data === "string" ? e.data : ""));
     server.addEventListener("close", () => session.close());
     server.addEventListener("error", () => session.close());
