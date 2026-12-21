@@ -1,8 +1,8 @@
 // Pure helpers shared by the pages. No DOM and no network, so server/src/web.test.ts can test them.
 
 /** Suggest an option from navigator.deviceMemory (GB, rounded; undefined in Firefox and Safari). */
-export function suggestTier(memGB, isPhone = false) {
-  if (isPhone || !memGB) return "small";
+export function suggestTier(memGB) {
+  if (!memGB) return "small";
   return memGB >= 16 ? "large" : memGB >= 8 ? "medium" : "small";
 }
 

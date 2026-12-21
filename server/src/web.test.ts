@@ -11,7 +11,6 @@ test("there is one option per memory size, smallest first, and only the 16 GB on
 });
 test("suggests an option from the reported memory", () => {
   for (const [gb, tier] of [[undefined, "small"], [2, "small"], [4, "small"], [8, "medium"], [16, "large"], [32, "large"]]) assert.equal(suggestTier(gb), tier, String(gb));
-  assert.equal(suggestTier(16, true), "small"); // phones
 });
 test("separates thinking from the answer", () => {
   assert.deepEqual(splitThinking("<think>\nhmm\n</think>\n\n42", true), { thinking: "hmm", answer: "42" });

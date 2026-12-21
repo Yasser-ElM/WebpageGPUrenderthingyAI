@@ -44,10 +44,18 @@ const get = (url: string, secret?: string) => fetch(url, { headers: secret ? { a
 
 async function hosted(base: string) {
   const h: any = await (await get(`${base}/healthz`)).json(); assert.equal(h.ok, true);
-  for (const p of ["/", "/chat", "/donate", "/cluster", "/status", "/host", "/check", "/privacy", "/app.js", "/vendor/qrcode.js"]) assert.equal((await get(base + p)).status, 200, p);
+  for (const p of ["/", "/share", "/devices", "/settings", "/chat", "/donate", "/cluster", "/status", "/host", "/check", "/privacy", "/app.js", "/engine.js", "/theme.js", "/icon.svg"]) assert.equal((await get(base + p)).status, 200, p);
   await chatOnce(base, null);
   const s: any = await (await get(`${base}/api/status`)).json(); assert.ok(s.requests.completed >= 1);
   assert.match(await (await get(`${base}/metrics`)).text(), /gpushare_chat_completed_total \d/);
+}
+/** Create an account with a code, sign out, sign in again, delete it. Passkeys are covered by shared/accounts.test.ts. */
+async function account(base: string) {
+  let cookie = "";
+  const call = async (method: string, action = "", body: object = {}) => { const r = await fetch(`${base}/api/account${action}`, { method, headers: { cookie, ...(method !== "GET" && { "content-type": "application/json" }) }, body: method === "GET" ? undefined : JSON.stringify(body) }); const c = r.headers.get("set-cookie"); if (c) cookie = c.split(";")[0]; return (await r.json()) as any; };
+  const { code } = await call("POST", "/register", { name: "smoke" }); assert.ok(code);
+  assert.equal((await call("GET")).account.name, "smoke"); await call("POST", "/logout"); assert.equal((await call("GET")).account, null);
+  await call("POST", "/login", { code }); assert.equal((await call("GET")).account.free, 30); assert.equal((await call("DELETE")).ok, true);
 }
 async function privateCluster(base: string) {
   const made = await fetch(`${base}/api/rooms`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Smoke" }) });
@@ -72,9 +80,9 @@ async function withServer(port: number, args: string[], run: (base: string) => P
 }
 
 const target = process.argv[2]?.replace(/\/$/, "");
-if (target) { await hosted(target); await privateCluster(target); }
+if (target) { await hosted(target); await account(target); await privateCluster(target); }
 else await Promise.all([
-  withServer(18181, [], async (base) => { await hosted(base); await privateCluster(base); }),
+  withServer(18181, [], async (base) => { await hosted(base); await account(base); await privateCluster(base); }),
   withServer(18191, ["--self-host"], async (base) => {
     await privateCluster(base);
     assert.equal((await (await Tab.open(base, null, { role: "client" })).until("error")).code, "no_public");

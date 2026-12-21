@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Your devices</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body>
+<main>
+<h1>Your devices</h1>
+<p class="mute">Put your own laptops and PCs together in a private cluster. Any of them can chat, and the strongest ones do the work. Only people with your invite link can join.</p>
+<section class="card" id="mine" hidden><h2>Your clusters</h2><ul class="plain" id="list"></ul></section>
+<section class="card"><h2>New cluster</h2>
+<form id="create"><div class="row"><input type="text" id="name" maxlength="40" placeholder="Name, like Home or Study group" aria-label="Cluster name" autocomplete="off"><button class="primary" id="go">Create</button></div>
+<div id="turnstile" style="margin:.6rem 0 0"></div></form>
+<p id="err" class="err small" role="alert"></p></section>
+<section class="card"><h2>Join with an invite</h2>
+<form id="join"><div class="row"><input type="text" id="link" aria-label="Invite link" placeholder="Paste an invite link" autocomplete="off" spellcheck="false"><button>Join</button></div></form>
+<p id="joinerr" class="err small" role="alert"></p></section>
+<p class="mute small">Only have one device? You don't need a cluster. In <a href="/">Chat</a>, choose "This device only".<span id="hostnote" hidden> You can also <a href="/host">run the whole server yourself</a>.</span></p>
+</main>
+<script type="module">
+import { $, api, cfg, el, forgetCluster, parseInvite, saveCluster, savedClusters } from "/app.js";
+$("hostnote").hidden = !cfg.publicNetwork;
+
+function list() {
+  const all = savedClusters(); $("mine").hidden = !all.length;
+  $("list").replaceChildren(...all.map((c) => {
+    const forget = el("button", { textContent: "Forget", title: "Remove from this device. The cluster keeps running." });
+    forget.onclick = () => { if (!c.ownerKey || forget.dataset.sure) { forgetCluster(c.id); list(); } else { forget.dataset.sure = 1; forget.textContent = "Lose owner access?"; forget.className = "danger"; } };
+    return el("li", {}, el("a", { href: `/cluster#${c.id}.${c.key}`, textContent: c.name }), el("span", { className: "mute small", textContent: c.ownerKey ? "owner" : "member" }), forget);
+  }));
+}
+list();
+
+let token;
+$("create").onsubmit = async (e) => {
+  e.preventDefault(); $("err").textContent = ""; $("go").disabled = true;
+  try {
+    const c = await api("", { method: "POST", body: { name: $("name").value, turnstile: token } });
+    saveCluster(c); location.href = `/cluster#${c.id}.${c.key}`;
+  } catch (err) { $("err").textContent = err.message; $("go").disabled = false; }
+};
+$("join").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("link").value.trim(), r = parseInvite(text);
+  if (!r) { $("joinerr").textContent = "That is not a complete invite link. It should have a # with letters and numbers after it."; return; }
+  // A cluster lives on the server that made it, so follow the link's own address if it has one.
+  let origin = location.origin; try { const u = new URL(text); if (u.protocol === "https:" || u.protocol === "http:") origin = u.origin; } catch { /* only the code was pasted */ }
+  location.href = `${origin}/cluster${r.hash}`;
+};
+if (cfg.turnstileSiteKey) {
+  $("go").disabled = true;
+  window.onTurnstile = () => turnstile.render("#turnstile", { sitekey: cfg.turnstileSiteKey, callback: (t) => { token = t; $("go").disabled = false; } });
+  document.head.append(el("script", { src: "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstile&render=explicit", async: true }));
+}
+</script></body></html>

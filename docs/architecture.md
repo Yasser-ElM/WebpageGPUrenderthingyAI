@@ -3,7 +3,7 @@
 See `diagram.svg` for the picture. Related: `RUNBOOK.md` (operations), `THREAT_MODEL.md` (security), `loadtest-results.md` (measured behaviour), `postmortems/`.
 
 ## What it is
-A volunteer-compute network. Donors open `/donate`; their browser loads an open model with WebLLM (WebGPU) and holds a WebSocket to the coordinator. Chat users open `/chat`; the coordinator routes each request to one donor and streams tokens back. Every donor runs a full copy of the model, so adding donors adds throughput and availability (replica model, not sharding).
+A volunteer-compute network. People who share open `/share`; their browser loads an open model with WebLLM (WebGPU) and holds a WebSocket to the coordinator. Chat users open `/`; the coordinator routes each request to one donor and streams tokens back. Every donor runs a full copy of the model, so adding donors adds throughput and availability (replica model, not sharding).
 
 ## Two modes, one coordinator
 Every private cluster is its own `Hub` (`shared/rooms.ts`), so donors, queue and limits never mix with the public network or another cluster.

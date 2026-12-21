@@ -8,7 +8,7 @@
 - [ ] **Abuse handling.** Decide how to block abusers (Cloudflare dashboard: WAF rules / IP blocks) and who watches it. Consider a kill switch: `npx wrangler delete` or a Cloudflare access rule.
 - [ ] **Cost watch.** Free-plan limits can run out and take the site down. Check Cloudflare usage after launch. Do not add a paid plan unless you decide to.
 - [ ] **Content risk.** Donors may see offensive prompts. Decide if you want a prompt filter before launch.
-- [ ] **Browser coverage.** WebGPU works in recent desktop Chrome/Edge. Safari and Firefox are limited, and phones are unreliable. Say so on the page if you want.
+- [ ] **Browser coverage.** WebGPU works in recent desktop Chrome/Edge. Safari and Firefox are limited. Phones and tablets are turned away on purpose.
 - [ ] **Measure.** Record tokens/sec per device for your resume demo.
 - [ ] **CI/CD secrets.** Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub repo secrets and `SITE_URL` as a repo variable (see `docs/RUNBOOK.md`). Turn on branch protection for `main`.
 - [ ] **Metrics token.** `npx wrangler secret put METRICS_TOKEN` so `/metrics` is not public.

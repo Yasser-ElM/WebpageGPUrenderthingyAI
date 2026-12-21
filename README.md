@@ -1,14 +1,14 @@
 # GPU Share (WebGPU + WebLLM)
 
-Open a web page and its tab runs a small open model on your GPU, using WebLLM (WebGPU). A coordinator
-routes each chat request to a tab, picking the least busy and fastest one. Everything is done from the browser.
+Chat with open AI models that run in people's browser tabs, using WebLLM (WebGPU). It is for computers: phones and tablets are not supported.
 
-Two ways to use it, picked on the start page:
-- **Share with others:** the public network. Chat using volunteers' GPUs, or donate yours.
-- **Run it yourself:** a private cluster of your own devices. Create it, then invite devices by link or QR code. Only people with the link can chat, add a device or see it. Use the hosted site, or run your own server.
+Three ways to use it, picked under the chat box:
+- **Community:** chats run on the devices other people share, and you can share yours. A coordinator picks the least busy and fastest one.
+- **This device only:** the model runs in your own tab. No account, no limits, and chats never leave the device.
+- **Your devices:** a private cluster of your own computers, joined by an invite link. Use the hosted site, or run your own server.
 
 ```
-chat page --WebSocket--> Cloudflare Worker + Durable Object (queue, balancer, limits) --WebSocket--> donor tabs (WebLLM on GPU)
+chat page --WebSocket--> Cloudflare Worker + Durable Object (queue, balancer, limits) --WebSocket--> sharing tabs (WebLLM on GPU)
 ```
 Diagram: `docs/diagram.svg`. Live status page: `/status`.
 
@@ -23,10 +23,20 @@ Your browser opens at `http://localhost:8080`: create a cluster and open its inv
 ## Pages
 | Page | What it does |
 |---|---|
-| `/` | Choose share or private, create a cluster, join with an invite, reopen saved clusters |
-| `/cluster` | A private cluster: invite link and QR code, live devices, owner controls |
-| `/chat`, `/donate` | Chat, or lend this device's GPU (public, or private when opened from a cluster) |
+| `/` | Chat, with the choice of where it runs and which model |
+| `/share` | Share this device with the community, or with a cluster |
+| `/devices`, `/cluster` | Create, join and manage private clusters |
+| `/settings` | Account and credits, theme, chat options, downloaded models |
 | `/status`, `/check`, `/host` | Public network status, WebGPU check, self-host guide |
+
+## Accounts and credits
+Accounts are optional and only exist on the public site. They live in the SQLite database built into the Cloudflare Durable Object, so there is no separate database to set up or pay for.
+- **Signing in** uses a passkey (face, fingerprint or PIN). There are no emails or passwords. A one-time account code is the way back in if the passkey is lost.
+- **Spending:** an answer from the community costs 1, 2 or 5 credits (small, medium, large). Everyone gets free credits each day: 10 per network without an account, 30 with one. Those are used first, and failed answers are refunded.
+- **Earning:** a signed-in device earns the same amount for each answer it gives to a different account on a different network.
+- Running a model on your own device, and private clusters, never use credits. Credits are not money.
+- Prices are in `shared/models.ts`, daily amounts in `shared/accounts.ts`. With `npm run dev`, accounts are kept in memory only.
+- Passkeys belong to the site's address. If the site moves to another domain, people sign in with their account code and add a new passkey.
 
 ## Develop locally (desktop Chrome or Edge)
 `npm run dev` behaves like the public site, with both modes on.
@@ -35,13 +45,13 @@ npm install
 npm run dev                      # http://localhost:8080
 ```
 1. Open `http://localhost:8080/check.html` to see if WebGPU works on that computer.
-2. Open `http://localhost:8080/donate`, tick the box, keep the suggested model or pick another, press Start. First run downloads the model (0.7 to 4.3 GB, cached afterwards).
-3. In another tab open `http://localhost:8080/chat` and chat. Open a second donor tab to watch requests spread out.
-4. No GPU? Use `/donate?mock=1`: it skips the model and sends fake replies, which tests the whole network path.
+2. Open `http://localhost:8080/share`, keep the suggested model or pick another, tick the box, press Start. First run downloads the model (0.7 to 4.3 GB, cached afterwards).
+3. In another tab open `http://localhost:8080` and chat. Open a second sharing tab to watch requests spread out.
+4. No GPU? Use `/share?mock=1` or `/?mock=1`: it skips the model and sends fake replies, which tests the whole network path.
 
 WebGPU only works on `localhost` or HTTPS. For a second laptop, use `npm start` (see above) or the deployed site.
 
-`npm test` runs the unit tests (43). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
+`npm test` runs the unit tests (48). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
 `npm run dev:cf` runs the real Cloudflare Worker locally (needs `wrangler`, installed by `npm install`).
 
 ## Deploy to Cloudflare (free plan)
@@ -76,16 +86,17 @@ and hundreds of connections, not for huge scale. Check Cloudflare's current free
 - DeepSeek R1 7B needs about 5.1 GB of GPU memory. A 16 GB laptop with integrated graphics shares its RAM with the GPU, but a separate graphics card needs that much memory of its own.
 - DeepSeek thinks before it answers, and the thinking counts towards its 2,048-token limit. A hard question can use all of it up before the answer starts; the chat page says so when that happens.
 - A long DeepSeek answer keeps its donor busy for up to 5 minutes, and other requests for it wait at most 45 s.
+- Credits can be cheated for now: a device can return junk and still earn, and someone could use two accounts on two networks. Keep that in mind before making credits worth more.
 - Tokens/sec shown to chat users is reported by the donor, so it is not trustworthy.
 
 ## Models (WebLLM ids, vram from WebLLM's own list)
 | Option | Model | Suggested for | GPU memory | Download |
 |---|---|---|---|---|
-| Small | Gemma 3 1B | under 8 GB of RAM, phones, or unknown | 0.7 GB | 0.7 GB |
+| Small | Gemma 3 1B | under 8 GB of RAM, or unknown | 0.7 GB | 0.7 GB |
 | Medium | Qwen3.5 2B | 8 GB of RAM | 2.2 GB | 1.1 GB |
 | Large | DeepSeek R1 Distill Qwen 7B | 16 GB of RAM or more | 5.1 GB | 4.3 GB |
 
-The donor page suggests one from the memory the browser reports, and the donor can choose any. The number is rounded, some browsers never report more than 8 GB, and Firefox and Safari report nothing. Edit `shared/models.ts` to change them. Ids must exist in the pinned `@mlc-ai/web-llm@0.2.89` (pin lives in `web/donate.html`).
+The site suggests one from the memory the browser reports, and people can choose any. The number is rounded, some browsers never report more than 8 GB, and Firefox and Safari report nothing. Edit `shared/models.ts` to change them. Ids must exist in the pinned `@mlc-ai/web-llm@0.2.89` (pin lives in `web/engine.js`).
 
 ## Operations
 | What | Where |
@@ -109,7 +120,7 @@ From `npm run loadtest` (real coordinator code over real WebSockets; donors are 
 Only numbers measured by the load test in this repo (simulated donors on one machine, so say "load-tested" and not "in production").
 - Built a public volunteer-compute network on Cloudflare Workers and Durable Objects: browser tabs donate WebGPU power to run open LLMs, and a WebSocket coordinator load-balances requests across them with queueing, heartbeat health checks and automatic failover.
 - Load-tested the coordinator with 120 concurrent WebSocket clients: 100% success on 500 steady-state requests with 1 ms median routing overhead, and 400/400 successful requests while 30% of donors were killed mid-run; the chaos test exposed a failover bug (5/400 lost) that I fixed and documented in a post-mortem.
-- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI/CD (typecheck, 43 tests, smoke test, `wrangler deploy` with repo-secret credentials), plus a runbook with rollback and outage playbooks.
+- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI/CD (typecheck, 48 tests, smoke test, `wrangler deploy` with repo-secret credentials), plus a runbook with rollback and outage playbooks.
 - Hardened the public endpoint and wrote a threat model: per-IP and per-connection rate limits (192 of 200 abusive requests blocked while legitimate traffic stayed at 100%), input validation, Turnstile, Origin checks, output caps and strict plain-text rendering.
 
 ## What you still need to do
