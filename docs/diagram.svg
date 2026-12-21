@@ -23,7 +23,7 @@
 <text x="270" y="242">Balancer: (inflight+1) x EWMA time-to-first-token</text>
 <text x="270" y="262">Health: heartbeat 5 s, evict after 15 s</text>
 <text x="270" y="282">Failover: stuck/erroring/lost donor, retry on a</text><text x="270" y="298">different donor; partial answer is restarted</text>
-<text x="270" y="318">First-token timeout 30 s, job timeout 120 s</text>
+<text x="270" y="318">First-token timeout 30 s, job timeout 120 s (DeepSeek 300 s)</text>
 <text x="270" y="346" font-weight="600">Observability</text>
 <text x="270" y="364">Metrics: counters, latency histograms, 5 min error rate</text>
 <text x="270" y="382">JSON logs (ids and timings only, no prompts or IPs)</text></g>

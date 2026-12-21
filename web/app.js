@@ -1,4 +1,5 @@
 // Shared by every page: which cluster we are in, navigation, and saved clusters.
+import { suggestTier } from "/lib.js";
 export const $ = (id) => document.getElementById(id);
 
 // Invite links look like https://site/cluster#<id>.<key>. The part after # is never sent to the
@@ -15,6 +16,12 @@ export const badLink = !!raw && !room;
 addEventListener("hashchange", () => location.reload()); // another invite pasted into the same tab
 
 export const cfg = await (await fetch("/api/config")).json();
+
+// ---- which model option suits this device ----
+export const deviceMemory = navigator.deviceMemory;
+const isMobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1); // iPads say they are Macs
+export const suggested = cfg.models.find((m) => m.tier === suggestTier(deviceMemory));
+export const tierName = (m) => m.tier[0].toUpperCase() + m.tier.slice(1);
 
 export function openSocket() {
   return new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${room ? `?room=${room.id}` : ""}`);
@@ -44,19 +51,60 @@ export async function copy(text, button) {
   setTimeout(() => (button.textContent = label), 1500);
 }
 
-// ---- navigation ----
-const h = room?.hash ?? "";
-const links = room ? [["/cluster", "Cluster"], ["/chat", "Chat"], ["/donate", "Add this device"]]
-  : cfg.publicNetwork ? [["/chat", "Chat"], ["/donate", "Donate GPU"], ["/status", "Status"], ["/host", "Self-host"]] : [["/check", "GPU check"]];
-const nav = el("nav", {}, el("a", { className: "brand", href: "/", textContent: "GPU Share" }));
-for (const [href, text] of links) { const a = el("a", { href: href + h, textContent: text }); if (location.pathname.replace(/\.html$/, "") === href) a.setAttribute("aria-current", "page"); nav.append(a); }
-document.body.prepend(nav);
+// ---- preferences, kept in this browser ----
+const PREFS = "gpushare.prefs";
+export const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREFS)) ?? {}; } catch { return {}; } })();
+export function setPref(key, value) { prefs[key] = value; try { localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch { /* private window: lasts until the page closes */ } }
 
-/** Shows a full-page message instead of the page. Returns true when the page must not continue. */
+// ---- account (public network only) ----
+export async function accountApi(path = "", { method = "GET", body } = {}) {
+  const r = await fetch("/api/account" + path, { method, cache: "no-store", ...(method !== "GET" && { headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) }) });
+  const o = await r.json().catch(() => ({ message: `The server answered ${r.status}.` }));
+  if (!r.ok) throw Object.assign(new Error(o.message), { code: o.code });
+  return o;
+}
+/** {account, free}, or null where there are no accounts (your own server). */
+export const me = cfg.credits ? accountApi().catch(() => null) : Promise.resolve(null);
+
+// ---- navigation ----
+const ICONS = {
+  Chat: "M4 5h16v11H10l-4 4v-4H4z", Share: "M12 15V4M8 8l4-4 4 4M5 13v6h14v-6", Devices: "M3 5h13v9H3zM7 18h5M18 9h3v10h-5v-3", Settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+};
+const svg = (d) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS(s.namespaceURI, "path"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); p.setAttribute("d", d); s.append(p); return s; };
+const here = location.pathname.replace(/\.html$/, "").replace(/^\/index$/, "/");
+const nav = el("nav", { className: "side" }, el("a", { className: "brand", href: "/" }, el("img", { src: "/icon.svg", alt: "" }), "GPU Share"));
+for (const [href, text] of [["/", "Chat"], ["/share", "Share"], ["/devices", "Devices"], ["/settings", "Settings"]]) {
+  const a = el("a", { href }, svg(ICONS[text]), text); if (here === href || (here === "/cluster" && href === "/devices")) a.setAttribute("aria-current", "page"); nav.append(a);
+}
+document.body.prepend(nav);
+const pill = el("a", { className: "me", href: "/settings", hidden: true }); nav.append(pill);
+export function showCredits({ name, balance, free }) {
+  pill.hidden = false;
+  pill.replaceChildren(el("b", { textContent: name ?? "Sign in" }), el("span", { textContent: name ? `${balance} credits, ${free} free today` : `${free} free credits today` }));
+}
+me.then((m) => m && showCredits({ ...m.account, free: m.account?.free ?? m.free }));
+
+/** Two clicks instead of a confirm() box. */
+export function twoStep(button, sure, run) {
+  const text = button.textContent; let armed;
+  button.onclick = async () => {
+    if (!armed) { button.textContent = sure; armed = setTimeout(() => { armed = null; button.textContent = text; }, 4000); return; }
+    clearTimeout(armed); armed = null; button.disabled = true;
+    try { await run(); } catch (err) { button.textContent = err.message; button.disabled = false; }
+  };
+}
+
+export function message(title, text) {
+  document.querySelector("main").className = "";
+  document.querySelector("main").replaceChildren(el("h1", { textContent: title }), el("p", { textContent: text }), el("a", { className: "btn primary", href: "/devices", textContent: "Go to Devices" }));
+}
+if (isMobile && here !== "/privacy") {
+  nav.remove(); message("Open this on a computer", "GPU Share works on laptops and desktops. Phones and tablets aren't supported.");
+  document.querySelector("main .btn").remove();
+  await new Promise(() => {}); // never resolves, so the page's own script does not start
+}
+/** A damaged invite must stop the page, never fall back to the community. Returns true when it did. */
 export function blocked() {
-  const why = badLink ? "This invite link is incomplete. Copy the whole link again, including everything after the #."
-    : !room && !cfg.publicNetwork ? "This server only runs private clusters. Create one, or open an invite link." : null;
-  if (!why) return false;
-  document.querySelector("main").replaceChildren(el("h1", { textContent: badLink ? "Link not recognised" : "Pick a cluster first" }), el("p", { textContent: why }), el("a", { className: "btn primary", href: "/", textContent: "Go to the start page" }));
-  return true;
+  if (badLink) message("Link not recognised", "This invite link is incomplete. Copy the whole link again, including everything after the #.");
+  return badLink;
 }

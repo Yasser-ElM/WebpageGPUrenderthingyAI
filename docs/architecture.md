@@ -3,7 +3,7 @@
 See `diagram.svg` for the picture. Related: `RUNBOOK.md` (operations), `THREAT_MODEL.md` (security), `loadtest-results.md` (measured behaviour), `postmortems/`.
 
 ## What it is
-A volunteer-compute network. Donors open `/donate`; their browser loads an open model with WebLLM (WebGPU) and holds a WebSocket to the coordinator. Chat users open `/chat`; the coordinator routes each request to one donor and streams tokens back. Every donor runs a full copy of the model, so adding donors adds throughput and availability (replica model, not sharding).
+A volunteer-compute network. People who share open `/share`; their browser loads an open model with WebLLM (WebGPU) and holds a WebSocket to the coordinator. Chat users open `/`; the coordinator routes each request to one donor and streams tokens back. Every donor runs a full copy of the model, so adding donors adds throughput and availability (replica model, not sharding).
 
 ## Two modes, one coordinator
 Every private cluster is its own `Hub` (`shared/rooms.ts`), so donors, queue and limits never mix with the public network or another cluster.
@@ -30,13 +30,13 @@ An invite is `<id>.<key>`. The id routes the connection (`/ws?room=<id>`) and is
 | `scripts/loadtest.ts`, `scripts/smoke.ts` | Load test with simulated donors, CI smoke test. |
 
 ## Protocol (JSON over WebSocket)
-- Donor: `hello{role:"worker",model,key?,name?}` > `registered`; sends `heartbeat` every 5 s; receives `job{id,messages,maxTokens}` and `cancel{id}`; sends `delta{id,text}`, `done{id,tokensPerSec}`, `error{id}`.
+- Donor: `hello{role:"worker",model,key?,name?}` > `registered`; sends `heartbeat` every 5 s; receives `job{id,messages,maxTokens}` and `cancel{id}`; sends `delta{id,text}`, `done{id,tokensPerSec,truncated?}`, `error{id}`.
 - Chat user: `hello{role:"client",turnstile?,key?}`; `chat{model,messages}` / `cancel`; receives `stats`, `queued{position,retry?}`, `routed`, `delta`, `restart`, `done{truncated?,cancelled?}`, `error{code}`.
 
 ## Request lifecycle
 1. Validate (schema, caps, model allow-list), rate-limit, reject if no healthy donor serves that model or the queue (50) is full.
 2. Queue, then dispatch to the best worker. A first-token timer (30 s) starts.
-3. First `delta` cancels that timer and starts the 120 s job timer; time to first token updates the worker's EWMA.
+3. First `delta` cancels that timer and starts the job timer (120 s, or 300 s for DeepSeek); time to first token updates the worker's EWMA.
 4. `done` releases the worker, records latency metrics, dispatches the next queued job.
 
 ## Failure handling
