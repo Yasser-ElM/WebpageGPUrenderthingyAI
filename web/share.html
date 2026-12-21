@@ -50,7 +50,7 @@ for (const m of cfg.models) {
   $("opts").append(el("label", { className: "opt" }, pick, el("span", {},
     el("strong", { textContent: `${tierName(m)}: ${m.label}` }), ...(m === suggested ? [" ", el("span", { className: "badge ok", textContent: "Suggested" })] : []),
     el("span", { className: "line", textContent: m.about }),
-    el("span", { className: "line mute small", textContent: `For ${m.ramGB} GB of memory or more. ${m.downloadGB} GB download, first time only.${!room && cfg.credits ? ` Earns ${m.credits} credit${m.credits > 1 ? "s" : ""} an answer.` : ""}` }))));
+    el("span", { className: "line mute small", textContent: `For ${m.ramGB} GB of memory or more. Loads ${m.downloadGB} GB in this tab, first time only.${!room && cfg.credits ? ` Earns ${m.credits} credit${m.credits > 1 ? "s" : ""} an answer.` : ""}` }))));
 }
 $("hint").textContent = (deviceMemory ? `This browser reports about ${deviceMemory} GB of memory. ` : "This browser doesn't say how much memory the device has, so the smallest is suggested. ")
   + (deviceMemory === 8 ? "Some browsers never report more than 8, so choose Large if you know you have 16. " : "") + "You can choose any of them. If one won't load, pick a smaller one.";

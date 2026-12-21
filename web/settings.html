@@ -30,7 +30,7 @@
 
 <h2>This device</h2>
 <p id="can">Checking...</p>
-<p class="actions"><button id="models">Show downloaded models</button><a class="btn" href="/check">Full device check</a></p>
+<p class="actions"><button id="models">Show saved models</button><a class="btn" href="/check">Full device check</a></p>
 <ul class="plain" id="cached"></ul>
 
 <footer id="more"></footer></main>
@@ -58,8 +58,8 @@ $("models").onclick = async () => {
     const w = await library(), have = []; for (const m of cfg.models) if (await w.hasModelInCache(m.id)) have.push(m);
     $("cached").replaceChildren(...(have.length ? have.map((m) => {
       const b = el("button", { textContent: "Delete" }), li = el("li", {}, el("span", { textContent: `${m.label}, ${m.downloadGB} GB` }), b);
-      twoStep(b, "Delete the download?", async () => { await w.deleteModelAllInfoInCache(m.id); li.remove(); }); return li;
-    }) : ["Nothing downloaded yet."]));
+      twoStep(b, "Delete the saved copy?", async () => { await w.deleteModelAllInfoInCache(m.id); li.remove(); }); return li;
+    }) : ["No models saved in this browser yet."]));
   } catch { $("cached").textContent = "Couldn't load the model library. Check your connection."; }
   $("models").disabled = false;
 };
