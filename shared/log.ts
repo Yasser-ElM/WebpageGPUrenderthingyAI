@@ -6,7 +6,7 @@
 export type Level = "debug" | "info" | "warn" | "error";
 export type LogFn = (level: Level, event: string, fields?: Record<string, unknown>) => void;
 
-const FORBIDDEN = new Set(["content", "messages", "text", "prompt", "reply", "turnstile", "token", "ip"]);
+const FORBIDDEN = new Set(["content", "messages", "text", "prompt", "reply", "turnstile", "token", "ip", "key", "ownerKey"]);
 
 export function redact(fields: Record<string, unknown> = {}): Record<string, unknown> {
   const out: Record<string, unknown> = {};

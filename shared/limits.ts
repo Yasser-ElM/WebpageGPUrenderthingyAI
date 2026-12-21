@@ -16,6 +16,17 @@ export const LIMITS = {
   firstTokenTimeoutMs: 30_000,  // no first token by now = worker is stuck; retry elsewhere
   maxRetries: 1,                // failover attempts per request before a worker fault is shown to the user
 } as const;
+export type Limits = { [K in keyof typeof LIMITS]: number };
+
+/** A private cluster is invite-only, and its members usually share one IP (home, classroom, tunnel). */
+export const PRIVATE_LIMITS: Partial<Limits> = { perIpPerMin: 120, perConnPerMin: 20, maxInflightPerIp: 32, maxWorkersPerIp: 40, maxClientsPerIp: 40 };
+
+/** Names typed by people: strip control and bidi characters, collapse spaces, cap the length. */
+export function cleanName(v: unknown, fallback: string): string {
+  if (typeof v !== "string") return fallback;
+  const s = [...v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, 40).join("").trim();
+  return s || fallback;
+}
 
 export class SlidingWindow {
   private hits = new Map<string, number[]>();

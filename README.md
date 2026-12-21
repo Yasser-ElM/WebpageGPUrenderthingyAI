@@ -1,27 +1,47 @@
-# Community GPU Chat (WebGPU + WebLLM)
+# GPU Share (WebGPU + WebLLM)
 
-Anyone can open a web page and donate their GPU. Their browser tab runs a small open
-model with WebLLM (WebGPU). Visitors chat on another page; a coordinator on Cloudflare
-routes each request to a donor tab, picking the least busy and fastest one.
+Open a web page and its tab runs a small open model on your GPU, using WebLLM (WebGPU). A coordinator
+routes each chat request to a tab, picking the least busy and fastest one. Everything is done from the browser.
+
+Two ways to use it, picked on the start page:
+- **Share with others:** the public network. Chat using volunteers' GPUs, or donate yours.
+- **Run it yourself:** a private cluster of your own devices. Create it, then invite devices by link or QR code. Only people with the link can chat, add a device or see it. Use the hosted site, or run your own server.
 
 ```
 chat page --WebSocket--> Cloudflare Worker + Durable Object (queue, balancer, limits) --WebSocket--> donor tabs (WebLLM on GPU)
 ```
 Diagram: `docs/diagram.svg`. Live status page: `/status`.
 
-## Run locally (desktop Chrome or Edge)
+## Run your own server
+Double-click `start.bat` (Windows), run `./start.sh` (Mac, Linux), or:
+```
+npm install && npm start                                  # Node.js 22+
+LAN_HOST=<your computer's address> docker compose up -d   # or Docker
+```
+Your browser opens at `http://localhost:8080`: create a cluster and open its invite link on your other devices. They join over HTTPS with a certificate the server makes itself, because WebGPU needs HTTPS. Details, settings and tunnels: `docs/SELF_HOSTING.md`.
+
+## Pages
+| Page | What it does |
+|---|---|
+| `/` | Choose share or private, create a cluster, join with an invite, reopen saved clusters |
+| `/cluster` | A private cluster: invite link and QR code, live devices, owner controls |
+| `/chat`, `/donate` | Chat, or lend this device's GPU (public, or private when opened from a cluster) |
+| `/status`, `/check`, `/host` | Public network status, WebGPU check, self-host guide |
+
+## Develop locally (desktop Chrome or Edge)
+`npm run dev` behaves like the public site, with both modes on.
 ```
 npm install
 npm run dev                      # http://localhost:8080
 ```
 1. Open `http://localhost:8080/check.html` to see if WebGPU works on that computer.
 2. Open `http://localhost:8080/donate`, tick the box, pick **Gemma 3 1B**, press Start. First run downloads the model (about 0.7 GB, cached afterwards).
-3. In another tab open `http://localhost:8080/` and chat. Open a second donor tab (or use a second laptop at `http://<your-LAN-IP>:8080/donate`, which needs HTTPS, see below) to watch requests spread out.
+3. In another tab open `http://localhost:8080/chat` and chat. Open a second donor tab to watch requests spread out.
 4. No GPU? Use `/donate?mock=1`: it skips the model and sends fake replies, which tests the whole network path.
 
-WebGPU only works on `localhost` or HTTPS. For a second laptop, test against the deployed site instead.
+WebGPU only works on `localhost` or HTTPS. For a second laptop, use `npm start` (see above) or the deployed site.
 
-`npm test` runs the coordinator tests (23). `npm run smoke` boots the server and routes one request. `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
+`npm test` runs the unit tests (38). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
 `npm run dev:cf` runs the real Cloudflare Worker locally (needs `wrangler`, installed by `npm install`).
 
 ## Deploy to Cloudflare (free plan)
@@ -45,6 +65,7 @@ and hundreds of connections, not for huge scale. Check Cloudflare's current free
 - Limits (in `shared/limits.ts`): 2,000 prompt characters, 12 turns, 400 output tokens and 4,000 characters, 12 requests/min per IP, 8/min per connection, 2 in-flight per IP, 4 donor tabs and 6 chat tabs per IP, 16 KB per message, queue cap and timeouts.
 - Workers may only register models on a fixed allow-list (`shared/models.ts`).
 - WebSocket Origin check on Cloudflare. Prompts, replies and IP addresses are never logged or stored. Logs and `/api/status` hold only ids, counts and timings (a unit test checks that logging cannot leak prompt text).
+- Private clusters are separate coordinators. Their keys are 128 random bits, stored only as hashes, and the owner can reset the invite link. A damaged invite link shows an error and never falls back to the public network. Their per-IP limits are higher, because a home or classroom shares one address.
 - Donors must tick a consent box, can press Stop at any time, and see a notice that they will run strangers' prompts. Chat users are told their prompts go to a stranger's browser.
 - If a donor drops, errors or goes silent, the request is retried once on a different donor (a partial answer is discarded and restarted).
 
@@ -80,7 +101,7 @@ From `npm run loadtest` (real coordinator code over real WebSockets; donors are 
 Only numbers measured by the load test in this repo (simulated donors on one machine, so say "load-tested" and not "in production").
 - Built a public volunteer-compute network on Cloudflare Workers and Durable Objects: browser tabs donate WebGPU power to run open LLMs, and a WebSocket coordinator load-balances requests across them with queueing, heartbeat health checks and automatic failover.
 - Load-tested the coordinator with 120 concurrent WebSocket clients: 100% success on 500 steady-state requests with 1 ms median routing overhead, and 400/400 successful requests while 30% of donors were killed mid-run; the chaos test exposed a failover bug (5/400 lost) that I fixed and documented in a post-mortem.
-- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI/CD (typecheck, 23 tests, smoke test, `wrangler deploy` with repo-secret credentials), plus a runbook with rollback and outage playbooks.
+- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI/CD (typecheck, 38 tests, smoke test, `wrangler deploy` with repo-secret credentials), plus a runbook with rollback and outage playbooks.
 - Hardened the public endpoint and wrote a threat model: per-IP and per-connection rate limits (192 of 200 abusive requests blocked while legitimate traffic stayed at 100%), input validation, Turnstile, Origin checks, output caps and strict plain-text rendering.
 
 ## What you still need to do

@@ -1,12 +1,12 @@
 # Threat model
 
-Scope: the public coordinator (Worker + Durable Object), the chat page and the donor page. Method: list assets, trust boundaries and attackers, then each threat with what the code does today and what is left over. "Residual" items are real gaps, not omissions.
+Scope: the coordinator (Worker + Durable Objects, or the Node server when self-hosted), private clusters, the chat page and the donor page. Method: list assets, trust boundaries and attackers, then each threat with what the code does today and what is left over. "Residual" items are real gaps, not omissions.
 
 ## Assets
 1. Donors' devices, GPU time and privacy (their IP is visible to the coordinator).
 2. Chat users' prompts (sent to a stranger's browser by design).
 3. Availability of the coordinator, and the owner's Cloudflare free-plan quota and account.
-4. Secrets: `TURNSTILE_SECRET`, `METRICS_TOKEN`, `CLOUDFLARE_API_TOKEN`.
+4. Secrets: `TURNSTILE_SECRET`, `METRICS_TOKEN`, `CLOUDFLARE_API_TOKEN`, and the invite and owner keys of private clusters.
 
 ## Trust boundaries
 ```
@@ -32,6 +32,10 @@ Nothing in the browser is trusted: both a chat tab and a donor tab can be replac
 | T11 | **Secret leakage** | Deploy token and Turnstile secret exist only in GitHub / Cloudflare secret stores; `.dev.vars` is git-ignored; workflow requests `contents: read` only; logs never contain prompts, replies, tokens or IPs (redaction tested). | Any collaborator with write access can alter the workflow and read repo secrets: restrict branch protection and use the `production` environment with required reviewers. |
 | T12 | **Input validation gaps** | `validateChat` and every message field checked for type and size; unknown `type` values ignored or closed; unknown models rejected. Tested in `shared/hub.test.ts` and `shared/ops.test.ts`. | No fuzzing yet. Unicode edge cases (zero-width, very long single tokens) pass validation. |
 | T13 | **Abuse of the service to generate illegal content** | Fixed system prompt, small models, output cap, privacy page, WAF blocking as a response. | No content moderation, no abuse report channel yet (add a contact email to `web/privacy.html`). |
+| T14 | **Stranger gets into a private cluster** | 128-bit random key checked before a donor or chat user can do anything; separate coordinator per cluster; no fallback to the public network for a bad link; the owner can reset the link, which disconnects everyone. | The link is the only credential, so a leaked link gives full access until it is reset. No per-person accounts and no way to remove one device without a reset. |
+| T15 | **Invite key leaks through logs, storage or referrer** | The key sits after `#`, is sent only inside the WebSocket or an `Authorization` header, is stored as a SHA-256 hash, and is dropped by the log redactor. `Referrer-Policy: no-referrer`. | Saved clusters (with keys) are in the browser's `localStorage`: anyone using the same browser profile can open them until Forget is pressed. |
+| T16 | **Mass cluster creation** | 20 per hour per IP, Turnstile when configured, deletion after 30 idle days, cap of 200 on a self-hosted server. | Many IPs can still create many small Durable Objects. |
+| T17 | **Self-hosted server exposed on a network** | HTTP listens on this computer only; other devices use HTTPS; public network and metrics are off; the TLS key is readable by its owner only and git-ignored. | A self-made certificate cannot prove the server's identity, so someone on the same network could impersonate it to a user who clicks through the warning. Anyone who can reach the server can create their own cluster on it. |
 
 ## Priorities if time allows
 1. Content-Security-Policy and a Subresource Integrity-style self-hosted copy of WebLLM (T9, T10).
