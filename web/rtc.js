@@ -14,7 +14,9 @@ export function makeLink(initiator, on) {
   let beat, ended = false, ready = false; const early = [];
   const end = () => { if (!ended) { ended = true; on.onclose(); pc.close(); } };
   const useBeat = (dc) => { beat = dc; dc.onopen = () => on.onopen(); dc.onmessage = (e) => on.onbeat(e.data); dc.onclose = end; if (dc.readyState === "open") on.onopen(); };
-  pc.onicecandidate = (e) => { if (e.candidate) on.onnote({ ice: e.candidate.toJSON() }); };
+  let told = false; const held = []; // addresses go out only after the offer or answer they belong to
+  const say = (first) => { if (ended) return; on.onnote(first); told = true; for (const n of held.splice(0)) on.onnote(n); };
+  pc.onicecandidate = (e) => { if (!e.candidate) return; const n = { ice: e.candidate.toJSON() }; if (told) on.onnote(n); else held.push(n); };
   pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "closed") end(); };
   pc.ondatachannel = ({ channel: dc }) => {
     if (dc.label === "beat") return useBeat(dc);
@@ -23,13 +25,13 @@ export function makeLink(initiator, on) {
   };
   if (initiator) {
     useBeat(pc.createDataChannel("beat"));
-    pc.createOffer().then((o) => pc.setLocalDescription(o)).then(() => { if (!ended) on.onnote({ offer: pc.localDescription.sdp }); }).catch(end);
+    pc.createOffer().then((o) => pc.setLocalDescription(o)).then(() => say({ offer: pc.localDescription.sdp })).catch(end);
   }
   const settle = async () => { ready = true; for (const c of early.splice(0)) await pc.addIceCandidate(c).catch(() => {}); };
   return {
     async note(d) {
       try {
-        if (d.offer) { await pc.setRemoteDescription({ type: "offer", sdp: d.offer }); await settle(); await pc.setLocalDescription(await pc.createAnswer()); on.onnote({ answer: pc.localDescription.sdp }); }
+        if (d.offer) { await pc.setRemoteDescription({ type: "offer", sdp: d.offer }); await settle(); await pc.setLocalDescription(await pc.createAnswer()); say({ answer: pc.localDescription.sdp }); }
         else if (d.answer) { await pc.setRemoteDescription({ type: "answer", sdp: d.answer }); await settle(); }
         else if (d.ice) { if (ready) await pc.addIceCandidate(d.ice).catch(() => {}); else early.push(d.ice); }
       } catch { end(); }

@@ -8,6 +8,8 @@
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+process.on("uncaughtException", async (e) => { console.error(String(e)); for (const t of all) console.error(t.name, "|", await t.p.evaluate(() => ["rinfo", "status", "note", "sharetext"].map((i) => document.getElementById(i)?.textContent).join(" | ")).catch(() => "closed")); await browser.close(); process.exit(1); });
+const all: Tab[] = [];
 const [base, rounds = "3", shots] = process.argv.slice(2);
 const { chromium } = createRequire("/")("playwright");
 const browser = await chromium.launch({ args: ["--disable-features=WebRtcHideLocalIpsWithMdns"] });
@@ -19,14 +21,14 @@ async function tab(name: string, path: string, storage?: object): Promise<Tab> {
   const c = await browser.newContext({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2 });
   if (storage) await c.addInitScript((s: any) => { for (const [k, v] of Object.entries(s)) if (!localStorage.getItem(k)) localStorage.setItem(k, v as string); }, storage);
   const p = await c.newPage(); p.on("pageerror", (e: Error) => { console.error(`${name}: ${e.message}`); process.exitCode = 1; });
-  await p.goto(base + path); return { p, c, name };
+  await p.goto(base + path); const t = { p, c, name }; all.push(t); return t;
 }
 const seen = { "gpushare.welcomed": "1", "gpushare.seen": "1" };
 const owner = await tab("owner", "/rooms?mock=1", seen);
 await owner.p.waitForLoadState("networkidle");
 if (!owner.p.url().includes("/rooms")) await owner.p.goto(base + "/rooms?mock=1");
 await owner.p.click("#open"); await owner.p.fill("#name", "Take-over test");
-await owner.p.check('input[name=lock][value="1"]'); await owner.p.check("#laptops");
+await owner.p.check('input[name=lock][value="1"]'); await owner.p.check("#laptops"); await owner.p.check("input[name=model][value^=gemma3]");
 if (shots) await owner.p.screenshot({ path: `${shots}/1-new-room.png`, fullPage: true });
 await owner.p.click("#go"); await owner.p.waitForURL(/#/);
 const id = new URL(owner.p.url()).hash.slice(1);
