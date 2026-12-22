@@ -1,26 +1,44 @@
 import { Hub } from "./hub.js";
-import { PRIVATE_LIMITS, cleanName } from "./limits.js";
+import { LOCKED_LIMITS, SlidingWindow, cleanName } from "./limits.js";
 import type { LogFn } from "./log.js";
+import type { MetricsDelta } from "./metrics.js";
+import { MODELS } from "./models.js";
 import type { OpsResult } from "./ops.js";
 
 /**
- * Private clusters ("rooms"). Each one is its own Hub, so donors, queue and limits never mix with
- * the public network or with another cluster.
+ * Rooms. Each one runs one model and is its own Hub, so devices, queue and limits never mix with
+ * another room. Every room is listed in the Directory, where anyone can find it.
  *
- *   id        routes a connection to the right Hub. Not secret: it appears in URLs and logs.
- *   key       the secret in the invite link. Needed to chat, donate or see the cluster.
- *   ownerKey  given only to the creator. Needed to reset the invite link or delete the cluster.
+ *   id        routes a connection to the right Hub. Not secret: it is in the public list and in URLs.
+ *   code      locked rooms only. Needed to chat, share a device or see who is inside.
+ *   ownerKey  given only to the browser that made the room. Needed to lock, unlock or delete it.
  *
- * Only SHA-256 hashes of the two keys are stored. Both are 128 random bits, so a fast hash is enough.
+ * Only SHA-256 hashes of the code and the owner key are stored.
  */
-export interface RoomRecord { id: string; name: string; keyHash: string; ownerHash: string; createdAt: number; lastUsedAt: number }
-export type Fail = { ok: false; code: "no_room" | "bad_key" };
-export type RoomInfo = { ok: true; name: string; createdAt: number; status: ReturnType<Hub["status"]>; devices: ReturnType<Hub["devices"]> };
+export interface RoomCard { id: string; name: string; model: string; locked: boolean; createdAt: number }
+export interface RoomRecord { id: string; name: string; model: string; codeHash: string | null; ownerHash: string; createdAt: number; lastUsedAt: number }
+export interface RoomLive { devices: number; busy: number; people: number; queued: number; inflight: number }
+export interface RoomReport { live: RoomLive; metrics: MetricsDelta }
+export type FailCode = "no_room" | "need_code" | "wrong_code" | "too_many_tries" | "not_owner";
+export type Fail = { ok: false; code: FailCode; room?: RoomCard };
+export type RoomInfo = { ok: true; room: RoomCard; status: ReturnType<Hub["status"]>; devices: ReturnType<Hub["devices"]> };
 
 export const ROOM_ID_RE = /^[A-Za-z0-9_-]{12}$/;
-export const ROOM_IDLE_MS = 30 * 24 * 3600_000; // unused this long = deleted
-export const ROOM_CREATE_PER_HOUR = 20;         // per IP; a classroom shares one
-const TOUCH_MS = 24 * 3600_000;
+export const ROOM_IDLE_MS = 7 * 24 * 3600_000; // unused this long = deleted
+export const ROOM_CREATE_PER_HOUR = 20;        // per IP; a classroom shares one
+export const MAX_ROOMS = 500;                  // on one site
+const TOUCH_MS = 3600_000;
+const REPORT_EVERY_MS = 20_000;                // even when nothing changed, so the Directory knows the room is alive
+const WRONG_CODES = 10, WRONG_CODES_MS = 10 * 60_000; // per IP and room
+
+const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no I, L, O, 0 or 1
+/** Eight characters, about 40 random bits. Guessing is limited per IP, so this is out of reach online. */
+export function newCode(): string {
+  let s = "";
+  while (s.length < 8) { const b = crypto.getRandomValues(new Uint8Array(1))[0]; if (b < 248) s += LETTERS[b % 31]; } // 248 = 8 x 31: no bias
+  return s.slice(0, 4) + "-" + s.slice(4);
+}
+const tidy = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 function randomToken(bytes: number): string {
   const b = crypto.getRandomValues(new Uint8Array(bytes));
@@ -30,53 +48,108 @@ export async function sha256(s: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
   return [...d].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
+const hashCode = (id: string, code: string) => sha256(`${id}:${tidy(code)}`);
 
-export async function newRoom(name: unknown, now = Date.now()): Promise<{ record: RoomRecord; key: string; ownerKey: string }> {
-  const id = randomToken(9), key = randomToken(16), ownerKey = randomToken(16);
-  const record = { id, name: cleanName(name, "My cluster"), keyHash: await sha256(key), ownerHash: await sha256(ownerKey), createdAt: now, lastUsedAt: now };
-  return { record, key, ownerKey };
+export interface NewRoom { name?: unknown; model?: unknown; locked?: unknown }
+/** Returns null if the model is not on the list. Without one, the smallest is used. */
+export async function newRoom(o: NewRoom, now = Date.now()): Promise<{ record: RoomRecord; code: string | null; ownerKey: string } | null> {
+  const model = o.model === undefined ? MODELS[0].id : MODELS.find((m) => m.id === o.model)?.id;
+  if (!model) return null;
+  const id = randomToken(9), code = o.locked === true ? newCode() : null, ownerKey = randomToken(16);
+  return { record: { id, name: cleanName(o.name, "Untitled room"), model, codeHash: code && (await hashCode(id, code)), ownerHash: await sha256(ownerKey), createdAt: now, lastUsedAt: now }, code, ownerKey };
+}
+export const card = (r: RoomRecord): RoomCard => ({ id: r.id, name: r.name, model: r.model, locked: r.codeHash !== null, createdAt: r.createdAt });
+
+export interface RoomHooks {
+  /** null means the record must be deleted. */
+  save(r: RoomRecord | null): unknown;
+  report?(r: RoomReport): unknown;
+  log?: LogFn; now?: () => number;
+  verifyHuman?: (token: string | undefined, ip: string) => Promise<boolean>;
 }
 
-/** One private cluster: its Hub plus access control. `save(null)` means the record must be deleted. */
-export class PrivateRoom {
-  readonly hub: Hub;
+/** One room: its Hub plus access control. */
+export class Room {
+  hub!: Hub;
   private gone = false;
-  constructor(private record: RoomRecord, private save: (r: RoomRecord | null) => unknown, log?: LogFn, private now: () => number = Date.now) {
-    this.hub = new Hub({
-      limits: PRIVATE_LIMITS, now,
-      log: log && ((level, event, fields) => log(level, event, { room: record.id, ...fields })),
-      authorize: async (key) => { const ok = await this.hasKey(key); if (ok) await this.touch(); return ok; },
+  private wrong = new SlidingWindow(WRONG_CODES, WRONG_CODES_MS);
+  private lastReport = ""; private lastReportAt = 0;
+  private now: () => number;
+  constructor(private record: RoomRecord, private hooks: RoomHooks) {
+    this.now = hooks.now ?? Date.now;
+    this.open();
+  }
+  /** Limits depend on whether the room is locked, so locking and unlocking start a fresh Hub. */
+  private open(): void {
+    const { log, verifyHuman } = this.hooks, { id, model, codeHash } = this.record, locked = codeHash !== null;
+    const hub: Hub = new Hub({
+      model, now: this.now, ...(locked ? { limits: LOCKED_LIMITS } : { verifyHuman }), // knowing the code already proves access
+      log: log && ((level, event, fields) => log(level, event, { room: id, ...fields })),
+      authorize: async (code, ip) => {
+        const bad = await this.check(code, ip);
+        if (!bad && this.hub !== hub) return { code: "room_changed", message: ERRORS.room_changed[1] }; // locked or unlocked meanwhile
+        if (bad) return { code: bad, message: ERRORS[bad][1] };
+        await this.touch(); return true;
+      },
+      onChange: () => this.report(hub),
     });
+    this.hub = hub;
   }
-  // The stored hash is read after the await, so a key that was reset meanwhile is refused.
-  private async hasKey(key?: string): Promise<boolean> { const h = await sha256(key ?? ""); return !this.gone && h === this.record.keyHash; }
-  private async hasOwnerKey(key?: string): Promise<boolean> { const h = await sha256(key ?? ""); return !this.gone && h === this.record.ownerHash; }
+  get card(): RoomCard { return card(this.record); }
 
-  async info(key?: string): Promise<RoomInfo | Fail> {
-    if (!(await this.hasKey(key))) return { ok: false, code: "bad_key" };
+  /** What is wrong with this code, or null if it opens the room. */
+  private check(code: string | undefined, ip: string): Promise<FailCode | null> {
+    // One at a time, so a burst of parallel guesses cannot slip past the limit, and a whole class with the right code can join at once.
+    const turn = this.checking.then(() => this.checkNow(code, ip));
+    this.checking = turn.catch(() => null);
+    return turn;
+  }
+  private checking: Promise<unknown> = Promise.resolve();
+  private async checkNow(code: string | undefined, ip: string): Promise<FailCode | null> {
+    if (this.gone) return "no_room";
+    if (this.record.codeHash === null) return null;
+    if (!code) return "need_code";
+    this.wrong.sweep(this.now());
+    if (this.wrong.full(ip, this.now())) return "too_many_tries";
+    const h = await hashCode(this.record.id, code);
+    if (this.gone) return "no_room";
+    if (this.record.codeHash !== null && h !== this.record.codeHash) { this.wrong.take(ip, this.now()); return "wrong_code"; } // read after the await: an old code is refused
+    return null;
+  }
+  private async isOwner(key?: string): Promise<boolean> { const h = await sha256(key ?? ""); return !this.gone && h === this.record.ownerHash; }
+
+  async info(code: string | undefined, ip: string): Promise<RoomInfo | Fail> {
+    const bad = await this.check(code, ip);
+    if (bad) return { ok: false, code: bad, ...(bad !== "no_room" && { room: this.card }) }; // the name and model are public
     await this.touch();
-    return { ok: true, name: this.record.name, createdAt: this.record.createdAt, status: this.hub.status(), devices: this.hub.devices() };
+    return { ok: true, room: this.card, status: this.hub.status(), devices: this.hub.devices() };
   }
-  /** New invite key. Everyone connected with the old one is disconnected. */
-  async rotate(ownerKey?: string): Promise<{ ok: true; key: string } | Fail> {
-    if (!(await this.hasOwnerKey(ownerKey))) return { ok: false, code: "bad_key" };
-    const key = randomToken(16);
-    this.record = { ...this.record, keyHash: await sha256(key) };
-    await this.save(this.record);
-    this.hub.closeAll("bad_key", "The invite link was reset. Ask for the new one.");
-    return { ok: true, key };
+  /** Lock the room with a new code, or unlock it. Everyone inside is disconnected and rejoins. */
+  async setLock(ownerKey: string | undefined, locked: boolean): Promise<{ ok: true; code: string | null } | Fail> {
+    if (!(await this.isOwner(ownerKey))) return { ok: false, code: "not_owner" };
+    const code = locked ? newCode() : null, codeHash = code && (await hashCode(this.record.id, code));
+    if (this.gone) return { ok: false, code: "no_room" };
+    this.replace({ ...this.record, codeHash });
+    await this.hooks.save(this.record);
+    return { ok: true, code };
   }
-  async remove(ownerKey?: string): Promise<{ ok: true } | Fail> {
-    if (!(await this.hasOwnerKey(ownerKey))) return { ok: false, code: "bad_key" };
+  /** Take over a new record. If the lock changed, everyone is disconnected. */
+  private replace(record: RoomRecord): void {
+    const old = this.hub, changed = record.codeHash !== this.record.codeHash, code = record.codeHash !== null ? "need_code" : "room_changed";
+    this.record = record; if (!changed) return;
+    this.open(); old.closeAll(code, ERRORS[code][1]); this.report(old);
+  }
+  async remove(ownerKey?: string, admin = false): Promise<{ ok: true } | Fail> {
+    if (!admin && !(await this.isOwner(ownerKey))) return { ok: false, code: "not_owner" };
     await this.destroy();
     return { ok: true };
   }
-  async touch(): Promise<void> {
+  private async touch(): Promise<void> {
     if (this.gone || this.now() - this.record.lastUsedAt < TOUCH_MS) return;
     this.record = { ...this.record, lastUsedAt: this.now() };
-    await this.save(this.record);
+    await this.hooks.save(this.record);
   }
-  /** Deletes the cluster if nobody has used it for ROOM_IDLE_MS. */
+  /** Deletes the room if nobody has used it for ROOM_IDLE_MS. */
   async expireIfIdle(): Promise<boolean> {
     if (this.hub.connected > 0) { await this.touch(); return false; }
     if (this.now() - this.record.lastUsedAt < ROOM_IDLE_MS) return false;
@@ -85,69 +158,78 @@ export class PrivateRoom {
   }
   private async destroy(): Promise<void> {
     this.gone = true;
-    this.hub.closeAll("no_room", "This cluster was deleted.");
-    await this.save(null);
+    this.hub.closeAll("no_room", "This room was deleted.");
+    await this.hooks.save(null);
+  }
+  private report(hub: Hub): void {
+    if (this.gone || !this.hooks.report) return;
+    const s = this.hub.status(), live: RoomLive = { devices: s.workers.healthy, busy: s.workers.busy, people: s.clients, queued: s.queueDepth, inflight: s.inflight };
+    const key = JSON.stringify([live, hub.metrics.counters, hub.metrics.errorsByCode]);
+    if (key === this.lastReport && this.now() - this.lastReportAt < REPORT_EVERY_MS) return;
+    this.lastReport = key; this.lastReportAt = this.now();
+    this.hooks.report({ live, metrics: hub.metrics.drain() });
   }
 }
 
 /** What each runtime (Node, Cloudflare) has to provide. */
 export interface RoomBackend {
-  create(name: unknown, turnstile: unknown): Promise<{ ok: true; id: string; name: string; key: string; ownerKey: string } | { ok: false; code: "rate_limited" | "human_check" | "full" }>;
-  info(id: string, key?: string): Promise<RoomInfo | Fail>;
-  rotate(id: string, ownerKey?: string): Promise<{ ok: true; key: string } | Fail>;
+  list(): Promise<(RoomCard & RoomLive)[]>;
+  create(o: NewRoom, turnstile: unknown): Promise<{ ok: true; room: RoomCard; code: string | null; ownerKey: string } | { ok: false; code: "rate_limited" | "human_check" | "full" | "bad_model" }>;
+  info(id: string, code?: string): Promise<RoomInfo | Fail>;
+  setLock(id: string, ownerKey: string | undefined, locked: boolean): Promise<{ ok: true; code: string | null } | Fail>;
   remove(id: string, ownerKey?: string): Promise<{ ok: true } | Fail>;
-  /** Origins other devices can open, when the page's own origin (localhost) is not one. */
-  inviteOrigins?(): string[];
 }
 
-const ERRORS: Record<string, [number, string]> = {
-  no_room: [404, "This cluster does not exist. It may have been deleted."],
-  bad_key: [403, "This link is not valid any more. Ask for a new one."],
-  rate_limited: [429, "Too many new clusters from your network. Try again later."],
+const ERRORS = {
+  no_room: [404, "This room doesn't exist any more."],
+  need_code: [403, "This room is locked. Enter its room code."],
+  wrong_code: [403, "That code didn't work. Check it with whoever made the room."],
+  too_many_tries: [429, "Too many wrong codes. Wait 10 minutes and try again."],
+  room_changed: [409, "The room's lock was changed. Joining again..."],
+  not_owner: [403, "Only the browser that made this room can do that."],
+  rate_limited: [429, "Too many new rooms from your network. Try again later."],
   human_check: [403, "Human check failed. Reload the page."],
-  full: [503, "This server has reached its limit of clusters."],
+  full: [503, "There are too many rooms right now. Join one, or try again later."],
+  bad_model: [400, "Pick a model from the list."],
   bad_request: [400, "Bad request."],
   bad_method: [405, "Method not allowed."],
-};
+} satisfies Record<string, [number, string]>;
 
 /**
- * POST   /api/rooms              {name}            -> {id, name, key, ownerKey}
- * GET    /api/rooms/:id          Bearer key        -> name, live status, devices
- * POST   /api/rooms/:id/rotate   Bearer ownerKey   -> {key}
- * DELETE /api/rooms/:id          Bearer ownerKey
+ * GET    /api/rooms                                 -> {rooms}
+ * POST   /api/rooms              {name,model,locked} -> {room, code, ownerKey}
+ * GET    /api/rooms/:id          Bearer code        -> room, live status, devices
+ * POST   /api/rooms/:id/lock     Bearer ownerKey    -> {code}  (also replaces an old code)
+ * POST   /api/rooms/:id/unlock   Bearer ownerKey
+ * DELETE /api/rooms/:id          Bearer ownerKey, or the site's ADMIN_TOKEN
  * Returns null for any other path.
  */
 export async function handleRooms(req: { method: string; pathname: string; authorization: string | null; contentType: string | null; body: () => Promise<string> }, backend: RoomBackend): Promise<OpsResult | null> {
   if (req.pathname !== "/api/rooms" && !req.pathname.startsWith("/api/rooms/")) return null;
   const json = (status: number, o: unknown): OpsResult => ({ status, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: JSON.stringify(o) });
-  const fail = (code: string) => json(ERRORS[code][0], { code, message: ERRORS[code][1] });
+  const fail = (code: keyof typeof ERRORS, extra: object = {}) => json(ERRORS[code][0], { code, message: ERRORS[code][1], ...extra });
 
   if (req.pathname === "/api/rooms") {
+    if (req.method === "GET") return json(200, { rooms: await backend.list() });
     if (req.method !== "POST") return fail("bad_method");
     // A JSON content type cannot be sent cross-site without a CORS preflight, which we never answer.
     if (!req.contentType?.toLowerCase().startsWith("application/json")) return fail("bad_request");
     let b: any;
     try { b = JSON.parse(await req.body()); } catch { return fail("bad_request"); }
     if (!b || typeof b !== "object") return fail("bad_request");
-    const r = await backend.create(b.name, b.turnstile);
-    if (!r.ok) return fail(r.code);
-    const { ok: _ok, ...out } = r;
-    return json(201, out);
+    const r = await backend.create({ name: b.name, model: b.model, locked: b.locked }, b.turnstile);
+    return r.ok ? json(201, { room: r.room, id: r.room.id, code: r.code, ownerKey: r.ownerKey }) : fail(r.code);
   }
   const [id, action, ...rest] = req.pathname.slice("/api/rooms/".length).split("/");
   if (!ROOM_ID_RE.test(id) || rest.length) return fail("no_room");
   const secret = /^Bearer (\S+)$/.exec(req.authorization ?? "")?.[1];
-  if (action === undefined && req.method === "GET") {
-    const r = await backend.info(id, secret);
-    return r.ok ? json(200, { ...r, inviteOrigins: backend.inviteOrigins?.() ?? null }) : fail(r.code);
-  }
+  if (action === undefined && req.method === "GET") { const r = await backend.info(id, secret); return r.ok ? json(200, r) : fail(r.code, r.room && { room: r.room }); }
   if (action === undefined && req.method === "DELETE") { const r = await backend.remove(id, secret); return r.ok ? json(200, { ok: true }) : fail(r.code); }
-  if (action === "rotate" && req.method === "POST") { const r = await backend.rotate(id, secret); return r.ok ? json(200, { key: r.key }) : fail(r.code); }
+  if ((action === "lock" || action === "unlock") && req.method === "POST") { const r = await backend.setLock(id, secret, action === "lock"); return r.ok ? json(200, { code: r.code }) : fail(r.code); }
   return fail("bad_method");
 }
 
 /** Accept a socket only to say why it is refused: browsers hide HTTP errors on WebSocket upgrades. */
-export function refuse(conn: { send(d: string): void; close(code?: number, reason?: string): void }, code: "no_room" | "no_public"): void {
-  const message = code === "no_room" ? ERRORS.no_room[1] : "This server only runs private clusters. Open an invite link.";
-  conn.send(JSON.stringify({ type: "error", code, message })); conn.close(1008, code);
+export function refuse(conn: { send(d: string): void; close(code?: number, reason?: string): void }): void {
+  conn.send(JSON.stringify({ type: "error", code: "no_room", message: ERRORS.no_room[1] })); conn.close(1008, "no_room");
 }

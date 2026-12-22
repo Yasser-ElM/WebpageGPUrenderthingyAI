@@ -1,14 +1,14 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Status</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css">
 <style>svg{width:100%;height:60px}</style></head><body><main>
-<h1>Community status <span id="badge" class="badge">...</span></h1>
+<h1>Site status <span id="badge" class="badge">...</span></h1>
 <p class="mute small">Refreshes every 5 s · <span id="updated"></span></p>
 <div class="grid" id="tiles"></div>
 <h2>Latency (last 1,000 requests)</h2>
 <table id="lat"></table>
 <h2>Queue depth (this browser session)</h2>
 <svg id="spark" viewBox="0 0 300 60" preserveAspectRatio="none"><polyline id="line" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
-<h2>Devices by model</h2><table id="models"></table>
+<h2>Computers by model</h2><table id="models"></table>
 <h2>Errors by code</h2><table id="errs"></table>
 <footer><a href="/privacy">Privacy &amp; terms</a> · <a href="/metrics">/metrics</a> · <a href="/healthz">/healthz</a></footer></main>
 <script type="module">
@@ -21,9 +21,9 @@ async function tick() {
   try {
     const s = await (await fetch("/api/status", { cache: "no-store" })).json();
     const er = s.window.errorRate;
-    const state = s.workers.healthy === 0 ? ["Nobody sharing", "warn"] : er != null && er > 0.1 ? ["Degraded", "bad"] : ["Operational", "ok"];
+    const state = s.workers.healthy === 0 ? ["No computers helping", "warn"] : er != null && er > 0.1 ? ["Degraded", "bad"] : ["Operational", "ok"];
     $("badge").textContent = state[0]; $("badge").className = "badge " + state[1];
-    const t = [[s.workers.healthy, "devices sharing"], [s.workers.busy, "busy now"], [s.queueDepth, "queued"], [s.clients, "chat tabs"], [s.requests.completed, "answers served"], [er == null ? "–" : (er * 100).toFixed(1) + "%", "error rate, 5 min"], [s.requests.failovers, "failovers"], [fmtUp(s.uptimeSeconds), "uptime"]];
+    const t = [[s.rooms.total, "rooms"], [s.rooms.active, "rooms with computers"], [s.workers.healthy, "computers helping"], [s.workers.busy, "busy now"], [s.queueDepth, "queued"], [s.clients, "people chatting"], [s.requests.completed, "answers served"], [er == null ? "–" : (er * 100).toFixed(1) + "%", "error rate, 5 min"], [s.requests.failovers, "failovers"], [fmtUp(s.uptimeSeconds), "uptime"]];
     $("tiles").innerHTML = t.map(([v, l]) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`).join("");
     const L = s.latencyMs;
     $("lat").innerHTML = row(["", "p50", "p95", "p99"], "th") + [["Queue wait", L.queueWait], ["Time to first token", L.timeToFirstToken], ["Full request", L.request]].map(([n, h]) => row([n, fmtMs(h.p50), fmtMs(h.p95), fmtMs(h.p99)])).join("");

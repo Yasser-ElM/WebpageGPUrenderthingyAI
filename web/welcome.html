@@ -1,0 +1,32 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How GPU Share works</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body class="intro"><main>
+<p class="logo"><img src="/icon.svg" alt="">GPU Share</p>
+<h1>Run AI on your own computer, or together with other people</h1>
+<p class="mute">Free, with no account. There are two ways to use it, and you can switch at any time.</p>
+<div class="two">
+<section class="card"><h2>On your own</h2>
+<ul><li>The AI model runs on your computer's graphics chip (GPU).</li>
+<li>It has to load once first: <span id="sizes">0.7 to 4.3 GB</span>.</li>
+<li>Your chats never leave your computer.</li></ul>
+<a class="btn primary" id="solo" href="/">Run it on my own</a></section>
+<section class="card"><h2>With other people</h2>
+<ul><li>Join a room and chat using the computers already in it. Nothing to load.</li>
+<li>Add your computer too, if you want. More computers means more people get answers at once.</li>
+<li>Good for models too big for your own computer.</li></ul>
+<a class="btn primary" id="rooms" href="/rooms">See the rooms</a></section>
+</div>
+<h2>How rooms work</h2>
+<p>Each room runs one AI model. Join one from the list, or start your own and pick the model.</p>
+<dl class="kinds"><div><dt><span class="badge ok">Open</span></dt><dd>Anyone can walk in.</dd></div>
+<div><dt><span class="badge">Locked</span></dt><dd>You need the room code from whoever made it.</dd></div></dl>
+<h2>What gets saved on your computer</h2>
+<p>Nothing is installed, and nothing lands in your Downloads folder. The model is kept in your browser's cache, so it starts faster next time. It does take up space there until you delete it in Settings or clear your browser's data.</p>
+<div class="notice"><strong>Don't type anything private in a room.</strong> The computer that answers you belongs to someone else, and they could read it.</div>
+<p id="hasroom" hidden><a class="btn primary" id="join" href="/">Continue to the room</a></p>
+</main><script type="module">
+import { $, cfg, roomId, setPref } from "/app.js";
+try { localStorage.setItem("gpushare.welcomed", "1"); } catch { /* storage blocked */ }
+const gb = cfg.models.filter((m) => m.tier).map((m) => m.downloadGB); $("sizes").textContent = `${Math.min(...gb)} to ${Math.max(...gb)} GB, depending on the model`;
+for (const id of ["solo", "rooms"]) $(id).href += location.search;
+if (roomId && roomId !== "bad") { $("hasroom").hidden = false; $("join").href = "/" + location.search + location.hash; document.querySelector(".two").before($("hasroom")); }
+</script></body></html>

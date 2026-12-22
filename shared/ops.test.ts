@@ -118,7 +118,17 @@ test("stale worker is evicted by sweep and shows in metrics", () => {
     const hub = new Hub(); const w = worker(hub, "1.1.1.1"); assert.equal(hub.status().workers.healthy, 1);
     mock.timers.tick(16_000); hub.sweep();
     assert.ok(w.c.closed); assert.equal(hub.status().workers.connected, 0); assert.equal(hub.metrics.counters.worker_heartbeat_timeouts, 1);
+    assert.equal(hub.devices()[0].state, "silent"); mock.timers.tick(11 * 60_000); hub.sweep(); assert.equal(hub.devices().length, 0);
   } finally { mock.timers.reset(); }
+});
+
+test("a tab that goes to sleep hands its chat over, is listed as asleep, and comes back as itself", () => {
+  const hub = new Hub(), hello = { type: "hello", role: "worker", model: M, name: "Laptop", tab: "t1" };
+  const w1 = open(hub, "1.1.1.1", hello), c = client(hub); chat(c); const w2 = worker(hub, "2.2.2.2");
+  send(w1, { type: "sleeping" }); assert.ok(w1.c.closed); assert.ok(w2.c.last("job"), "moved at once");
+  assert.deepEqual(hub.devices().map((d) => d.state).sort(), ["asleep", "busy"]); assert.equal(hub.status().workers.healthy, 1);
+  const back = open(hub, "1.1.1.1", hello); assert.deepEqual(hub.devices().map((d) => [d.name, d.state]), [["Unnamed device", "busy"], ["Laptop", "idle"]]);
+  for (const x of [w2, back, c]) x.s.close(); assert.equal(hub.devices().length, 0, "closing the tab on purpose leaves nothing behind");
 });
 
 test("ops endpoints: healthz, status, metrics auth", () => {

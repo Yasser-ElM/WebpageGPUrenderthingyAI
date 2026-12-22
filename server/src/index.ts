@@ -1,11 +1,11 @@
 /**
  * Node server: the same coordinator as the Cloudflare deployment, over Node + ws.
  *
- *   npm start      self-host mode: private clusters only, plus HTTPS so other devices can use WebGPU
- *   npm run dev    behaves like the public site (public network + private clusters), HTTP only
+ *   npm start      self-host mode: adds HTTPS, so other devices can use WebGPU
+ *   npm run dev    behaves like the public site, HTTP only
  *
  * Settings (all optional): PORT, HTTPS_PORT (0 turns HTTPS off), HOST, DATA_DIR, LAN_HOST, PUBLIC_URL,
- * METRICS_TOKEN, TRUST_PROXY, QUIET. See docs/SELF_HOSTING.md.
+ * METRICS_TOKEN, ADMIN_TOKEN, TRUST_PROXY, QUIET. See docs/SELF_HOSTING.md.
  */
 import http from "node:http";
 import https from "node:https";
@@ -13,8 +13,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { WebSocketServer } from "ws";
-import { AccountLimits, Accounts, FREE_PER_DAY, handleAccount } from "../../shared/accounts.js";
-import { Hub } from "../../shared/hub.js";
 import { LIMITS } from "../../shared/limits.js";
 import { MODELS } from "../../shared/models.js";
 import { handleOps } from "../../shared/ops.js";
@@ -37,18 +35,11 @@ const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js
 const SECURITY_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY" }; // keep in step with web/_headers
 
 const log = process.env.QUIET ? undefined : jsonLogger();
-// `npm run dev` only: accounts live in memory and vanish on restart. CREDITS=off removes the daily limits (load test).
-let accounts: Accounts | undefined;
-if (!SELF_HOST && process.env.CREDITS !== "off") {
-  const { DatabaseSync } = await import("node:sqlite"); const db = new DatabaseSync(":memory:");
-  accounts = new Accounts((q, ...p) => db.prepare(q).all(...p));
-}
-const accountLimits = new AccountLimits();
-const hub = new Hub({ log, credits: accounts }); // public network; no Turnstile locally
 const rooms = new RoomStore(DATA_DIR, log);
 setInterval(() => void rooms.expire(), 3600_000).unref();
 
-const inviteOrigins = () => (process.env.PUBLIC_URL ? [new URL(process.env.PUBLIC_URL).origin] : HTTPS_PORT ? LAN_HOSTS.map((h) => `https://${h}:${HTTPS_PORT}`) : []);
+/** Where other devices can open this server. */
+const addresses = () => (process.env.PUBLIC_URL ? [new URL(process.env.PUBLIC_URL).origin] : HTTPS_PORT ? LAN_HOSTS.map((h) => `https://${h}:${HTTPS_PORT}`) : []);
 const ipOf = (req: http.IncomingMessage) => (process.env.TRUST_PROXY ? String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() : "") || req.socket.remoteAddress || "unknown";
 
 function readBody(req: http.IncomingMessage): Promise<string> {
@@ -64,17 +55,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   const url = new URL(req.url ?? "/", "http://x");
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
   const json = (o: unknown) => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
-  if (url.pathname === "/api/config") return json({ mode: SELF_HOST ? "self-host" : "hosted", publicNetwork: !SELF_HOST, models: MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars }, credits: accounts ? FREE_PER_DAY : null });
-  if (SELF_HOST && url.pathname === "/healthz") return json({ ok: true, clusters: rooms.size, uptimeSeconds: Math.round(process.uptime()) });
-  if (accounts && /^\/api\/account(\/|$)/.test(url.pathname)) {
-    const a = await handleAccount({ method: req.method ?? "GET", pathname: url.pathname, origin: `http://${req.headers.host}`, originHeader: req.headers.origin ?? null, cookie: req.headers.cookie ?? null, contentType: req.headers["content-type"] ?? null, ip: ipOf(req), body: () => readBody(req) }, accounts, accountLimits);
-    res.writeHead(a.status, a.headers); res.end(a.body); return;
-  }
-  const r = await handleRooms({ method: req.method ?? "GET", pathname: url.pathname, authorization: req.headers.authorization ?? null, contentType: req.headers["content-type"] ?? null, body: () => readBody(req) }, rooms.backend(ipOf(req), inviteOrigins))
-    ?? (SELF_HOST ? null : handleOps(hub, url.pathname, req.headers.authorization ?? null, process.env.METRICS_TOKEN));
+  if (url.pathname === "/api/config") return json({ mode: SELF_HOST ? "self-host" : "hosted", models: MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars }, addresses: addresses() });
+  const r = await handleRooms({ method: req.method ?? "GET", pathname: url.pathname, authorization: req.headers.authorization ?? null, contentType: req.headers["content-type"] ?? null, body: () => readBody(req) }, rooms.backend(ipOf(req), process.env.ADMIN_TOKEN))
+    ?? handleOps(rooms.directory, url.pathname, req.headers.authorization ?? null, process.env.METRICS_TOKEN);
   if (r) { res.writeHead(r.status, r.headers); res.end(r.body); return; }
   let rel = url.pathname === "/" ? "/index.html" : url.pathname;
-  if (!path.extname(rel)) rel += ".html"; // /share -> share.html (matches Cloudflare behavior)
+  if (!path.extname(rel)) rel += ".html"; // /rooms -> rooms.html (matches Cloudflare behavior)
   const p = path.join(WEB_DIR, path.normalize(rel));
   if (!p.startsWith(WEB_DIR + path.sep) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) { res.writeHead(404).end("not found"); return; }
   res.writeHead(200, { "content-type": MIME[path.extname(p)] ?? "application/octet-stream" });
@@ -87,18 +73,15 @@ function attach(server: http.Server | https.Server): void {
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://x");
     if (url.pathname !== "/ws") { socket.destroy(); return; }
-    const who = accounts ? accounts.fromCookie(req.headers.cookie ?? null) : Promise.resolve(undefined);
-    void who.then((account) => wss.handleUpgrade(req, socket, head, (ws) => {
+    wss.handleUpgrade(req, socket, head, (ws) => {
       const conn = { send: (d: string) => ws.send(d), close: (c?: number, r?: string) => ws.close(c, r) };
       ws.on("error", () => ws.terminate()); // "close" always follows
-      const id = url.searchParams.get("room");
-      if (id === null && SELF_HOST) return refuse(conn, "no_public");
-      const target = id === null ? hub : rooms.get(id)?.hub; // a connection that names a room never falls back to the public hub
-      if (!target) return refuse(conn, "no_room");
-      const s = target.connect(conn, ipOf(req), id === null ? account : undefined);
+      const room = rooms.get(url.searchParams.get("room") ?? "");
+      if (!room) return refuse(conn);
+      const s = room.hub.connect(conn, ipOf(req));
       ws.on("message", (d) => s.message(d.toString()));
       ws.on("close", () => s.close());
-    }));
+    });
   });
 }
 function listen(server: http.Server | https.Server, port: number, host: string | undefined, setting: string): Promise<void> {
@@ -116,8 +99,8 @@ await listen(http.createServer(listener), PORT, HOST, "PORT");
 if (HTTPS_PORT) await listen(https.createServer(await certificate(DATA_DIR, LAN_HOSTS), listener), HTTPS_PORT, process.env.HOST, "HTTPS_PORT");
 
 const local = `http://localhost:${PORT}`;
-console.log(SELF_HOST ? `\n  Your GPU cluster is running.\n\n  On this computer:  ${local}` : `Local server: ${local}`);
-if (SELF_HOST) console.log(`  Other devices:     ${inviteOrigins().join("  or  ") || "set LAN_HOST to this computer's address (see docs/SELF_HOSTING.md)"}\n\n  Create a cluster on the page above, then open its invite link on your other devices.\n  Press Ctrl+C to stop.\n`);
+console.log(SELF_HOST ? `\n  GPU Share is running.\n\n  On this computer:  ${local}` : `Local server: ${local}`);
+if (SELF_HOST) console.log(`  Other devices:     ${addresses().join("  or  ") || "set LAN_HOST to this computer's address (see docs/SELF_HOSTING.md)"}\n\n  Start a room on the page above, then open the other address on your other devices and join it.\n  Press Ctrl+C to stop.\n`);
 if (process.argv.includes("--open")) {
   const [cmd, args] = process.platform === "win32" ? ["cmd", ["/c", "start", "", local]] as const : process.platform === "darwin" ? ["open", [local]] as const : ["xdg-open", [local]] as const;
   spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => { /* no desktop: the address is printed above */ }).unref();

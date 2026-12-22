@@ -18,8 +18,8 @@ export const LIMITS = {
 } as const;
 export type Limits = { [K in keyof typeof LIMITS]: number };
 
-/** A private cluster is invite-only, and its members usually share one IP (home, classroom, tunnel). */
-export const PRIVATE_LIMITS: Partial<Limits> = { perIpPerMin: 120, perConnPerMin: 20, maxInflightPerIp: 32, maxWorkersPerIp: 40, maxClientsPerIp: 40 };
+/** A locked room needs a code, and its members often share one IP (home, classroom). */
+export const LOCKED_LIMITS: Partial<Limits> = { perIpPerMin: 120, perConnPerMin: 20, maxInflightPerIp: 32, maxWorkersPerIp: 40, maxClientsPerIp: 40 };
 
 /** Names typed by people: strip control and bidi characters, collapse spaces, cap the length. */
 export function cleanName(v: unknown, fallback: string): string {
@@ -39,6 +39,8 @@ export class SlidingWindow {
     this.hits.set(key, arr);
     return 0;
   }
+  /** Like take, but records nothing. */
+  full(key: string, now: number): boolean { return (this.hits.get(key) ?? []).filter((t) => now - t < this.windowMs).length >= this.max; }
   sweep(now: number): void {
     for (const [k, a] of this.hits) {
       const f = a.filter((t) => now - t < this.windowMs);

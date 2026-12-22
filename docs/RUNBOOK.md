@@ -6,12 +6,12 @@ Audience: whoever is on call for this service (today: the owner). Everything her
 | Piece | What | Where |
 |---|---|---|
 | Worker | Routes HTTP, checks WebSocket `Origin`, serves static pages | `worker/src/index.ts` |
-| Durable Object `HubDO` ("main") | The public network's coordinator: queue, balancer, limits, metrics. State is in memory only | `shared/hub.ts` |
-| Durable Objects `HubDO` ("room:<id>") | One per private cluster. Log lines carry `room`. Only the name, key hashes and dates are stored | `shared/rooms.ts` |
-| Donor tabs | Browsers running WebLLM. Untrusted, come and go | `web/engine.js` |
-| Status page | Live view of the coordinator | `/status` (reads `/api/status`, public network only) |
+| Durable Object `HubDO` ("main") | The Directory: list of rooms and site-wide metrics. Chats never pass through it | `shared/directory.ts` |
+| Durable Objects `HubDO` ("room:<id>") | One per room: queue, balancer, limits. Log lines carry `room`. Only the name, model, hashes and dates are stored | `shared/rooms.ts`, `shared/hub.ts` |
+| Helping tabs ("donors", or "workers" in logs) | Browsers running WebLLM. Untrusted, come and go | `web/engine.js` |
+| Status page | Live view of all rooms together | `/status` (reads `/api/status`) |
 
-Because state is in memory, **a deploy or Durable Object restart drops every WebSocket**. Donor tabs and chat tabs reconnect on their own (donors back off 2 s, 4 s ... 30 s); in-flight answers fail once. Deploy in quiet hours when you can.
+Because live state is in memory, **a deploy or Durable Object restart drops every WebSocket**. Donor tabs and chat tabs reconnect on their own (backing off up to 15 s); in-flight answers fail once. Deploy in quiet hours when you can.
 
 ## Where to look first
 | Question | Command / URL |
@@ -31,7 +31,7 @@ One-time setup:
 1. Cloudflare dashboard > My Profile > API Tokens > Create Token from the "Edit Cloudflare Workers" template. Scope it to this account only.
 2. GitHub repo > Settings > Secrets and variables > Actions: add secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; add variable `SITE_URL` (for example `https://webpagegpurenderthingyai.<subdomain>.workers.dev`).
 3. Optional: Settings > Environments > `production` > Required reviewers, for a manual approval before each deploy.
-4. Runtime secrets live in Cloudflare, not GitHub: `npx wrangler secret put TURNSTILE_SECRET`, `npx wrangler secret put METRICS_TOKEN`.
+4. Runtime secrets live in Cloudflare, not GitHub: `npx wrangler secret put TURNSTILE_SECRET`, `npx wrangler secret put METRICS_TOKEN`, `npx wrangler secret put ADMIN_TOKEN` (any long random text).
 
 Manual deploy (only if CI is broken): `npm ci && npm run typecheck && npm test && npx wrangler deploy`.
 
@@ -54,31 +54,32 @@ Start with `/healthz` and `/api/status`, then pick the row that matches.
 
 **B. Up, but `ready:false` / "No donors online"**
 1. This is a supply problem, not a bug, unless it follows a deploy. After a restart, donors take up to 30 s to reconnect.
-2. `worker_heartbeat_timeout` logs in bulk mean donors' networks are dropping; `worker_left` right after `worker_joined` means registration is being rejected (check for `too_many_workers` or `bad_model`; a model removed from `shared/models.ts` breaks donors on the old page).
-3. Recruit people to share: open `/share` yourself (`?mock=1` for a no-GPU test).
+2. `worker_heartbeat_timeout` logs in bulk mean donors' networks are dropping; `worker_left` right after `worker_joined` means registration is being rejected (check for `too_many_workers`, `bad_model` or `wrong_code`; a model removed from `shared/models.ts` breaks rooms that use it).
+3. Open a room and press Add this computer yourself (`?mock=1` for a no-GPU test).
 
 **C. Chat requests fail: high error rate**
 1. `/api/status` > `errorsByCode`.
-   - `worker_error` / `worker_lost`: donor tabs crashing (usually GPU out of memory on a big model). Check `byModel`; steer donors to a smaller model. Single failures are retried once on another donor (`failovers`).
+   - `worker_error` / `worker_lost`: donor tabs crashing (usually GPU out of memory on a big model). Check `byModel`; suggest rooms with a smaller model. Single failures are retried once on another donor (`failovers`).
    - `timeout`: no donor produced a first token in 30 s or the queue wait exceeded 45 s. Compare `queueDepth` with healthy donors.
    - `no_workers`: see B.
    - `busy`: queue (50) is full: demand exceeds donor supply. Shedding is working as designed.
 2. Slow but not failing: `latencyMs.timeToFirstToken.p95` high means slow GPUs or model loading; `queueWait.p95` high means too few donors.
 
 **D. Abuse or DoS** (`rate_limited` spiking, one model flooded, or bills/limits rising)
-1. `rate_limited` is the limits working: per IP 12 requests/min, 2 in flight, 6 chat tabs, 4 donor tabs. No action needed unless it hurts legitimate users behind shared IPs.
+1. `rate_limited` is the limits working: per IP and room 12 requests/min, 2 in flight, 6 chat tabs, 4 donor tabs (more in locked rooms). No action needed unless it hurts legitimate users behind shared IPs.
 2. Block at the edge: Cloudflare dashboard > Security > WAF > custom rule (IP, ASN or country) with action Block, or a rate-limiting rule on `/ws`.
 3. Turnstile not enforced? `curl /api/config`: `turnstileSiteKey` should not be null in production.
 4. Kill switch: `npx wrangler delete` removes the Worker entirely (redeploy later with CI). Less drastic: roll back to a version, or add a WAF rule that blocks `/ws`.
 
 **E. Memory or CPU concerns in the Durable Object**
-Rate limiter maps are swept every 5 s; queue is capped. If `clients_connected` is very large, check for connection leaks: `worker_left` and `job_done` logs should keep pace with joins. A restart (deploy) clears everything.
+Rate limiter maps are swept every 5 s; queue is capped. Each room has its own. If `clients_connected` is very large, check for connection leaks: `worker_left` and `job_done` logs should keep pace with joins. A restart (deploy) drops every connection.
 
-**F. Someone cannot open a private cluster**
-1. "Not valid any more": the owner reset the link. They need the new one.
-2. "Does not exist": deleted by the owner, or unused for 30 days. Create a new one. Nothing can be recovered.
-3. Owner controls missing: they only exist in the browser that created the cluster.
-4. Self-hosted server: see the Problems section of `docs/SELF_HOSTING.md`.
+**F. Trouble with a room**
+1. "That code didn't work": whoever made the room may have got a new code. After 10 wrong tries, wait 10 minutes.
+2. "This room doesn't exist any more": deleted, or unused for 7 days. Start a new one. Nothing can be recovered.
+3. No lock or delete buttons: they only appear in the browser that made the room.
+4. Offensive name or abuse: `curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" https://<site>/api/rooms/<id>`. The id is the part after `#` in the room's address.
+5. Self-hosted server: see the Problems section of `docs/SELF_HOSTING.md`.
 
 ## Routine checks (weekly)
 - `/status`: error rate over a week of normal use should be near 0 outside donor churn.
