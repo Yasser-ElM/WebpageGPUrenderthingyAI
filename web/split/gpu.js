@@ -129,23 +129,23 @@ const elementwise = (n, line) => `${HEAD}
 @group(0) @binding(2) var<storage, read_write> a: array<vec4f>;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u) { let i = g.x; if (i < u.T * ${n / 4}u) { ${line} } }`;
 
-/** Graphics memory needed besides the weights: working space, and the chat memory of each layer. */
+/** Graphics memory needed besides the weights: working space, and each layer's memory of one chat. */
 export function memoryNeeds(c, ctx) {
   const perWord = 2 * c.dim + 2 * c.heads * c.headDim + 2 * c.kvHeads * c.headDim + 2 * c.ffn + c.heads * ctx;
   return { working: perWord * BATCH * 4 + ctx * c.headDim * 4, chatPerLayer: 2 * ctx * c.kvHeads * c.headDim * 4 };
 }
 /** Everything a layer needs, by layer. */
-export function layerBytes(model, ctx) {
-  const out = new Array(model.cfg.layers).fill(memoryNeeds(model.cfg, ctx).chatPerLayer);
+export function layerBytes(model, ctx, chats = 1) {
+  const out = new Array(model.cfg.layers).fill(memoryNeeds(model.cfg, ctx).chatPerLayer * chats);
   for (const t of model.tensors.values()) { const m = /^blk\.(\d+)\./.exec(t.name); if (m) out[m[1]] += t.rows > 1 ? gpuBytes(t) : t.cols * 4; }
   return out;
 }
 export const headBytes = (model) => gpuBytes(model.tensors.get("output.weight") ?? model.tensors.get("token_embd.weight"));
 
 export class Stage {
-  /** Holds layers from (included) to to (not included). The Host's stage also has the word list and the word picker. */
-  constructor(device, model, { from, to, ctx, host = false, smooth = true }) {
-    Object.assign(this, { device, model, from, to, ctx, host, smooth, job: 4, longest: 0, layers: [], buffers: [], pipelines: new Map() });
+  /** Holds layers from (included) to to (not included), and remembers `chats` separate chats. The Host's stage also has the word list and the word picker. */
+  constructor(device, model, { from, to, ctx, host = false, smooth = true, chats = 1 }) {
+    Object.assign(this, { device, model, from, to, ctx, host, smooth, chats, job: 4, longest: 0, layers: [], buffers: [], pipelines: new Map() });
     const S = GPUBufferUsage.STORAGE, IN = GPUBufferUsage.COPY_DST, OUT = GPUBufferUsage.COPY_SRC, c = model.cfg;
     const b = (n, usage = S) => this.buffer(n * 4, usage);
     this.u = this.buffer(16, GPUBufferUsage.UNIFORM | IN);
@@ -209,7 +209,7 @@ export class Stage {
 
   layer(t) {
     const c = this.model.cfg, { heads: H, kvHeads: K, headDim: D } = c, S = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    const kc = this.buffer(this.ctx * K * D * 4, S), vc = this.buffer(this.ctx * K * D * 4, S), eps = c.eps.toExponential();
+    const memory = Array.from({ length: this.chats }, () => ({ k: this.buffer(this.ctx * K * D * 4, S), v: this.buffer(this.ctx * K * D * 4, S) })), eps = c.eps.toExponential();
     const each = (n) => (T) => [Math.ceil((T * n) / 256)], add = "a[i] += b[i];";
     const make = [
       this.op(norm(c.dim, eps), [t("attn_norm.weight").buf, this.h, this.x], (T) => [T]),
@@ -217,17 +217,20 @@ export class Stage {
       ...(c.qkNorm ? [this.op(norm(D, eps, true), [t("attn_q_norm.weight").buf, this.q], (T) => [T * H]), this.op(norm(D, eps, true), [t("attn_k_norm.weight").buf, this.k], (T) => [T * K])] : []),
       this.op(rope(H, D, c.pairedRope), [this.table, this.q], (T) => [Math.ceil((T * H * D) / 128)]), this.op(rope(K, D, c.pairedRope), [this.table, this.k], (T) => [Math.ceil((T * K * D) / 128)]),
     ];
-    const use = [
-      this.op(score(c, this.ctx), [this.q, kc, this.s], (T, P) => [Math.ceil((P + T) / 64), T, H]),
+    // Each chat has its own memory, so these two steps can only ever look at one chat's words.
+    const look = memory.map((m) => [
+      this.op(score(c, this.ctx), [this.q, m.k, this.s], (T, P) => [Math.ceil((P + T) / 64), T, H]),
       this.op(softmax(c, this.ctx), [this.s], (T) => [T, H]),
-      this.op(gather(c, this.ctx), [this.s, vc, this.a], (T) => [T, H]),
+      this.op(gather(c, this.ctx), [this.s, m.v, this.a], (T) => [T, H]),
+    ]);
+    const rest = [
       this.mul(t("attn_output.weight"), this.a, this.h), this.op(elementwise(c.dim, add), [this.h, this.x], each(c.dim)),
       this.op(norm(c.dim, eps), [t("ffn_norm.weight").buf, this.h, this.x], (T) => [T]),
       this.mul(t("ffn_gate.weight"), this.h, this.g), this.mul(t("ffn_up.weight"), this.h, this.f),
       this.op(elementwise(c.ffn, "let g = b[i]; a[i] *= g / (1.0 + exp(-g));"), [this.g, this.f], each(c.ffn)),
       this.mul(t("ffn_down.weight"), this.f, this.h), this.op(elementwise(c.dim, add), [this.h, this.x], each(c.dim)),
     ];
-    return { make, use, kc, vc };
+    return { make, use: look.map((l) => [...l, ...rest]), memory };
   }
 
   buildHead(got) {
@@ -243,10 +246,10 @@ export class Stage {
     ids.forEach((id, i) => readRow(w.fmt, w.data, d, id, out, i * d)); return out;
   }
 
-  /** Runs these layers over a batch of words. P = how many words came before. Returns the numbers for all words, or just the last. */
-  async run(x, P, lastOnly = false) {
+  /** Runs these layers over a batch of words. P = how many words came before in this chat. Returns the numbers for all words, or just the last. */
+  async run(x, P, lastOnly = false, chat = 0) {
     const { model: { cfg: c }, device } = this, T = x.length / c.dim, kv = c.kvHeads * c.headDim * 4;
-    if (!Number.isInteger(T) || T < 1 || T > BATCH || !Number.isInteger(P) || P < 0 || P + T > this.ctx) throw new Error("Bad batch");
+    if (!Number.isInteger(T) || T < 1 || T > BATCH || !Number.isInteger(P) || P < 0 || P + T > this.ctx || !(Number.isInteger(chat) && chat >= 0 && chat < this.chats)) throw new Error("Bad batch");
     if (!this.layers.length) return lastOnly ? x.slice(-c.dim) : x;
     const out = lastOnly ? null : new Float32Array(x.length);
     for (let t = 0; ;) {
@@ -255,9 +258,9 @@ export class Stage {
       for (let i = 0; i < this.layers.length;) {
         const e = device.createCommandEncoder(), stop = Math.min(this.layers.length, i + (this.smooth ? Math.max(1, Math.floor(this.job / n)) : 4)), size = (stop - i) * n;
         for (; i < stop; i++) {
-          const l = this.layers[i]; dispatch(e, l.make, n, P + t);
-          e.copyBufferToBuffer(this.k, 0, l.kc, (P + t) * kv, n * kv); e.copyBufferToBuffer(this.v, 0, l.vc, (P + t) * kv, n * kv);
-          dispatch(e, l.use, n, P + t);
+          const l = this.layers[i], own = l.memory[chat]; dispatch(e, l.make, n, P + t);
+          e.copyBufferToBuffer(this.k, 0, own.k, (P + t) * kv, n * kv); e.copyBufferToBuffer(this.v, 0, own.v, (P + t) * kv, n * kv);
+          dispatch(e, l.use[chat], n, P + t);
         }
         device.queue.submit([e.finish()]); if (this.smooth) await this.breathe(size);
       }

@@ -1,5 +1,5 @@
 // Checks the split-model engine in real browser tabs with a real model.
-//   node scripts/split-check.mjs SmolLM2-135M-Instruct.Q4_1.gguf [alone two slow leave detour full everyone codes] [--gpu]
+//   node scripts/split-check.mjs SmolLM2-135M-Instruct.Q4_1.gguf [alone two slow leave detour full private codes] [--gpu]
 // Needs Playwright with Chromium, and `npm run dev` running (or SITE=...). The model file is served from disk
 // in place of Hugging Face. Without --gpu, Chromium may do the graphics maths on the processor.
 import fs from "node:fs";
@@ -47,12 +47,15 @@ const runs = {
     // With room to spare, the Host takes the layers over by itself.
     const g = await host(c), r = await helperTab(g); await load(g); await ask(g); await g.waitForFunction(() => (document.querySelectorAll(".msg")[1]?.textContent.length ?? 0) > 25); await r.close(); same(await answer(g));
   },
-  async everyone(c) {
-    // A helper asks while the Host's question is being answered. Both must see the same chat, and so must a latecomer.
+  async private(c) {
+    // Two people ask at the same moment. Each must see only their own chat, and their answers must not mix.
     const h = await host(c), p = await helperTab(h); await load(h); await ask(h); await p.fill("#text", "What is the capital of France?"); await p.click("#send");
-    await h.waitForFunction(() => document.querySelectorAll(".msg").length === 4); await answer(h); const seen = (x) => x.locator(".msg").allInnerTexts(), [a, b] = [await seen(h), await seen(p)];
-    check(a[1] === results.alone, "the Host's answer wasn't disturbed"); check(/Paris/.test(a[3]) && a[3] === b[3] && a[1] === b[1], `the helper's question was answered on both screens: ${JSON.stringify(b.slice(2))}`);
-    const late = await helperTab(h); await late.waitForSelector("#chat:visible"); await late.waitForFunction(() => document.querySelectorAll(".msg").length === 4); check((await seen(late))[3] === a[3], "someone who joins later sees the chat so far");
+    await p.waitForFunction(() => /Paris/.test(document.getElementById("thread").textContent)); check(await h.isVisible("#stop"), "the helper got an answer while the Host's was still being written"); same(await answer(h));
+    const seen = (x) => x.locator(".msg").allInnerTexts(), [a, b] = [await seen(h), await seen(p)]; check(a.length === 2 && !/France/.test(a.join()), "the Host's screen shows only the Host's chat"); check(b.length === 2 && !/sky/.test(b.join()), `the helper's screen shows only the helper's: ${JSON.stringify(b)}`);
+    // Follow-ups only make sense with your own chat remembered. A third person has to share someone's old memory slot.
+    const q = await helperTab(h); await q.waitForSelector("#chat:visible"); check((await seen(q)).length === 0, "someone new starts with an empty chat");
+    const say = async (x, t) => { const n = await x.locator(".msg").count(); await x.fill("#text", t); await x.click("#send"); await x.waitForFunction((n) => document.querySelectorAll(".msg").length === n + 2 && !document.querySelector(".dots"), n, { timeout: 60000 }); return x.locator(".msg").last().textContent(); };
+    const [x, y] = await Promise.all([say(p, "And of Japan?"), say(q, "What is the capital of Italy?")]); check(/Tokyo/.test(x) && /Rome/.test(y), `three people, separate answers: ${JSON.stringify([x, y])}`);
   },
   async codes(c) {
     // Two separate browsers that share nothing: only the two codes connect them.
