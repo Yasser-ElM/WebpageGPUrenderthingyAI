@@ -8,6 +8,7 @@ import { canHalve, invite, join, LeftError, Link } from "./link.js";
 
 /** Word pieces remembered per chat. */
 export const CONTEXT = 2048;
+const LESS = 0.7; // after running out of memory, a computer tries again with this much of its share
 const MAX_CHATS = 4; // chats held in graphics memory at once
 
 /** 16-bit numbers halve every packet. They stop at 65504, so rare bigger values go in full. */
@@ -18,21 +19,21 @@ const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() 
 const note = (x) => (typeof x === "string" ? x.slice(0, 200) : "");
 
 /** Helper side: answers the Host's requests until the connection closes. */
-export function help(link, device, { offer, name = "", math, smooth = () => true, source = (id) => new HttpSource(modelUrl(id)), onState, onChat, slow } = {}) {
+export function help(link, device, { offer, speed, onLess, name = "", math, smooth = () => true, source = (id) => new HttpSource(modelUrl(id)), onState, onChat, slow } = {}) {
   let stage = null, model = null, id = null, job = null, epoch = 0, chain = Promise.resolve(), offered = null, next = null, before = null;
-  link.send({ hello: 1, offer, name, half: canHalve });
+  link.send({ hello: 1, offer, speed, name, half: canHalve });
   const load = async (m) => {
     if (!modelUrl(m.model)) throw new Error("This helper doesn't know that model");
     if (model === null || id !== m.model) { model = await openModel(source(m.model)); id = m.model; }
     const { from, to, chats } = m, L = model.cfg.layers;
     if (!(Number.isInteger(from) && Number.isInteger(to) && from >= 0 && from < to && to <= L && Number.isInteger(chats) && chats > 0 && chats <= MAX_CHATS)) throw new Error("Bad layers");
     if (stage?.model === model && stage.from === from && stage.to === to && stage.chats === chats) return { about: stage.about() };
-    // Never use more memory than this computer offered.
+    // Never use more memory than this computer can spare.
     const n = memoryNeeds(model.cfg, CONTEXT).working + layerBytes(model, CONTEXT, chats).slice(from, to).reduce((a, b) => a + b, 0);
-    if (n > offer) throw new Error("That is more than this computer offered");
+    if (n > offer) throw new Error("That is more than this computer can hold");
     stage?.destroy(); stage = null; onState?.({ loading: 0, from, to, layers: L });
     const s = new Stage(device, model, { from, to, ctx: CONTEXT, smooth: smooth(), chats, math }); let shown = 0;
-    try { await s.load((a, b) => { const p = a / b; if (p - shown < 0.01 && p < 1) return; shown = p; onState?.({ loading: p, from, to, layers: L }); link.send({ re: m.id, progress: p }); }, job.signal); } catch (e) { s.destroy(); throw e; }
+    try { await s.load((a, b) => { const p = a / b; if (p - shown < 0.01 && p < 1) return; shown = p; onState?.({ loading: p, from, to, layers: L }); link.send({ re: m.id, progress: p }); }, job.signal); } catch (e) { s.destroy(); if (e.oom) { offer *= LESS; onLess?.(offer); link.send({ less: offer }); } throw e; }
     stage = s; onState?.({ ready: true, from, to, layers: L }); return { about: s.about() };
   };
   /** Runs a batch, then passes it straight to the next helper, or back to the Host if this is the last one. */
@@ -71,9 +72,9 @@ export function help(link, device, { offer, name = "", math, smooth = () => true
 
 /** Host side. */
 export class Group {
-  constructor(device, { offer, math, source = (id) => new HttpSource(modelUrl(id)), half = true, onChange, onAsk, onStop } = {}) { Object.assign(this, { device, offer, math, source, half, onChange, onAsk, onStop, smooth: true, helpers: [], slots: [], queue: [], epoch: 0, turn: Promise.resolve(), ready: false, jobs: new Map(), jobCount: 0, direct: false }); }
+  constructor(device, { offer, speed, math, source = (id) => new HttpSource(modelUrl(id)), half = true, onChange, onAsk, onStop } = {}) { Object.assign(this, { device, offer, speed, math, source, half, onChange, onAsk, onStop, smooth: true, helpers: [], slots: [], queue: [], epoch: 0, turn: Promise.resolve(), ready: false, jobs: new Map(), jobCount: 0, direct: false }); }
 
-  /** Adds a helper once it has said how much memory it offers. */
+  /** Adds a helper once it has said how much memory it has to spare. */
   add(link) {
     return new Promise((yes, no) => {
       const h = { link, name: `Helper ${this.count = (this.count ?? 0) + 1}` };
@@ -84,8 +85,9 @@ export class Group {
           this.jobs.delete(j.id); return m.finished ? j.yes(m) : j.no(Object.assign(new Error(String(m.error).slice(0, 300)), { route: !!m.route })); }
         if (h.offer && typeof m.ask === "string") return this.onAsk?.(h, m.ask);
         if (h.offer && m.stop) return this.onStop?.(h);
+        if (h.offer && m.less > 0 && m.less < h.offer) { h.offer = m.less; return this.onChange?.(); }
         if (!m.hello || !(m.offer > 0 && m.offer <= 2 ** 40) || h.offer) return;
-        h.offer = m.offer; h.gpu = note(m.name); h.half = !!m.half; this.helpers.push(h); this.onChange?.(); yes(h);
+        h.offer = m.offer; h.speed = m.speed > 0 && m.speed < 1e5 ? m.speed : undefined; h.gpu = note(m.name); h.half = !!m.half; this.helpers.push(h); this.onChange?.(); yes(h);
       };
       link.onclose = () => {
         no(new LeftError()); for (const j of this.jobs.values()) j.no(new LeftError()); this.jobs.clear(); const i = this.helpers.indexOf(h); if (i < 0) return;
@@ -97,20 +99,22 @@ export class Group {
   /** Works out who would hold what. Reads only the model's header. */
   async plan(id, chats = 1) {
     if (this.id !== id) { this.model = await openModel(this.source(id)); this.tok = new Tokenizer(this.model.meta); this.id = id; this.ready = false; this.epoch++; }
-    return planSplit(layerBytes(this.model, CONTEXT, chats), [this.offer, ...this.helpers.map((h) => h.offer)], { hostExtra: headBytes(this.model), working: memoryNeeds(this.model.cfg, CONTEXT).working });
+    return planSplit(layerBytes(this.model, CONTEXT, chats), [this.offer, ...this.helpers.map((h) => h.offer)], { hostExtra: headBytes(this.model), working: memoryNeeds(this.model.cfg, CONTEXT).working, speeds: [this.speed, ...this.helpers.map((h) => h.speed)] });
   }
 
   /** Every computer downloads its own layers. Anyone already holding the right ones keeps them. */
   async load(id, onProgress) {
     // Room for one chat per person if it fits. With less, people take turns and chats are re-read when they swap.
     let chats = this.id === id && this.slots.length ? this.slots.length : Math.min(MAX_CHATS, 1 + this.helpers.length), parts = await this.plan(id, chats);
-    while (parts.missing && chats > 1) parts = await this.plan(id, --chats);
-    if (parts.missing) throw Object.assign(new Error(parts.host ? "This computer has to offer more memory: it holds the word list and picks the words." : `The group needs about ${(parts.missing / 2 ** 30).toFixed(1)} GB more memory.`), { missing: parts.missing });
+    // Remembering more chats at once is never worth bringing in another computer.
+    const used = (p) => p.filter((x) => x.to > x.from).length, least = await this.plan(id, 1);
+    while (chats > 1 && (parts.missing || used(parts) > used(least))) parts = await this.plan(id, --chats);
+    if (parts.missing) throw Object.assign(new Error(parts.host ? "This computer doesn't have enough graphics memory for its part: it holds the word list and picks the words." : `The group needs about ${(parts.missing / 2 ** 30).toFixed(1)} GB more memory.`), { missing: parts.missing });
     this.ready = false; const epoch = ++this.epoch, members = [...this.helpers], shares = parts.map(() => 0), tell = (i, p) => { shares[i] = p; onProgress?.(shares, parts); };
     const mine = () => this.alone(async () => {
       if (this.stage?.model === this.model && this.stage.from === parts[0].from && this.stage.to === parts[0].to && this.stage.chats === chats) return tell(0, 1);
       this.stage?.destroy(); this.stage = null; const s = new Stage(this.device, this.model, { ...parts[0], ctx: CONTEXT, host: true, smooth: this.smooth, chats, math: this.math });
-      try { await s.load((a, b) => tell(0, a / b)); } catch (e) { s.destroy(); throw e; } this.stage = s; tell(0, 1);
+      try { await s.load((a, b) => tell(0, a / b)); } catch (e) { s.destroy(); if (e.oom) this.offer *= LESS; throw e; } this.stage = s; tell(0, 1);
     });
     const results = await Promise.allSettled([mine(), ...members.map(async (h, i) => {
       const { from, to } = parts[i + 1]; if (from === to) { Object.assign(h, { from, to }); return tell(i + 1, 1); }
