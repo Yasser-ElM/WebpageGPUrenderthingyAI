@@ -126,8 +126,8 @@ function join() {
 /** Asks before a big download. Resolves true to go ahead. */
 function askDownload(m) {
   return new Promise((done) => {
-    const yes = el("button", { className: "primary", type: "button", textContent: `Download ${m.downloadGB} GB and start` }), no = el("button", { type: "button", textContent: "Not now" });
-    const card = el("div", {}, el("p", { textContent: `${m.label} needs to download once. After that it starts from this device. It suits devices with ${m.ramGB} GB of memory or more.`, style: "margin-top:0" }), el("div", { className: "actions" }, yes, no));
+    const yes = el("button", { className: "primary", type: "button", textContent: `Load model in this tab (${m.downloadGB} GB, first time only)` }), no = el("button", { type: "button", textContent: "Not now" });
+    const card = el("div", {}, el("p", { textContent: `${m.label} runs right here in your browser, with nothing to install. The tab has to load it over the internet once. After that your browser keeps a copy, so it starts faster. It suits devices with ${m.ramGB} GB of memory or more.`, style: "margin-top:0" }), el("div", { className: "actions" }, yes, no));
     current.out.classList.remove("dots"); current.el.append(card); card.scrollIntoView({ block: "end" });
     current.dismiss = (ok) => { card.remove(); done(ok); };
     yes.onclick = () => current.dismiss(true); no.onclick = () => current.dismiss(false);
