@@ -35,7 +35,7 @@ REST API: `GET|POST /api/rooms`, `GET|DELETE /api/rooms/:id`, `POST /api/rooms/:
 | `shared/limits.ts` | All limits plus input validation for untrusted chat requests. |
 | `shared/metrics.ts`, `shared/log.ts`, `shared/ops.ts` | Counters, latency histograms, rolling error rate, Prometheus text, JSON logger with redaction, ops endpoints. |
 | `server/src/index.ts` | Node server, same Hub: self-hosting (`npm start`), development, CI smoke test and load test. `store.ts` keeps rooms, `lan.ts` finds the LAN address and makes the HTTPS certificate. |
-| `web/*.html`, `web/app.js` | Intro, chat, rooms, settings, status, self-host, capability check and privacy pages. `app.js` holds shared code, `room.js` a room's connections, `share.js` adding this computer. |
+| `web/*.html`, `web/app.js` | Intro, chat, rooms, settings, status, self-host, capability check and privacy pages. `app.js` holds shared code, `room.js` a room's connections, `human.js` the human check, `share.js` adding this computer. |
 | `scripts/loadtest.ts`, `scripts/smoke.ts` | Load test with simulated computers, CI smoke test. |
 
 ## Protocol (JSON over WebSocket)
