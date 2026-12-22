@@ -1,9 +1,17 @@
 // Runs a model in this tab with WebLLM. Used for chats on this computer and for sharing with a room.
-const WEBLLM = "https://esm.run/@mlc-ai/web-llm@0.2.89"; // pinned version
+// The file is fixed by version and by fingerprint: if the CDN ever sends anything else, the browser refuses it.
+// To update, change both. Fingerprint: `npm pack` that version, then openssl dgst -sha384 -binary package/lib/index.js | base64
+const WEBLLM = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/lib/index.js";
+const FINGERPRINT = "sha384-Ref84b4rj3w459Bs/OGwaU2/d/XWiolN9Bp7MM/4sEPtBCVvkEGEHGmJ5NbiNj/A";
 export const mock = new URLSearchParams(location.search).has("mock"); // ?mock=1: try the site without loading a model
 let lib, engine, loaded, running, turn = Promise.resolve();
 
-export const library = async () => (lib ??= await import(WEBLLM));
+export const library = async () => (lib ??= await fetchLibrary());
+async function fetchLibrary() {
+  let code; try { const r = await fetch(WEBLLM, { integrity: FINGERPRINT, credentials: "omit" }); if (r.ok) code = await r.blob(); } catch { /* offline, blocked, or not the file we expect */ }
+  if (!code) throw new Error("Couldn't load the model library. Check your connection and try again.");
+  const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" })); try { return await import(url); } finally { URL.revokeObjectURL(url); }
+}
 export const isLoaded = (model) => loaded === model.id;
 export async function isDownloaded(model) { return mock ? false : (await library()).hasModelInCache(model.id); }
 

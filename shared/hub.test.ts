@@ -44,7 +44,7 @@ test("rejects system messages and oversized prompts", async () => {
 });
 test("rate limits per connection", async () => {
   const hub = new Hub(); const w = worker(hub); const c = await client(hub);
-  for (let i = 0; i < 9; i++) { chat(c); const j = w.c.last("job"); if (j && i < 8) { w.s.message(JSON.stringify({ type: "done", id: j.id })); } }
+  for (let i = 0; i < 9; i++) { chat(c); const j = w.c.last("job"); if (j && i < 8) { w.s.message(JSON.stringify({ type: "delta", id: j.id, text: "ok" })); w.s.message(JSON.stringify({ type: "done", id: j.id })); } }
   assert.equal(c.c.last("error").code, "rate_limited"); dispose(w, c);
 });
 test("fails over to another worker if one dies before first token", async () => {
