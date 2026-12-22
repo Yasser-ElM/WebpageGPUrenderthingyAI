@@ -37,7 +37,7 @@ Supported models: Llama-type with ordinary positions (SmolLM2), Qwen2 and Qwen3,
 - `?delay=20&mbps=20` on both ends pretends the connection is slower. `?full` sends 32-bit numbers. `?exact` always picks the likeliest word.
 
 ## What was checked (2026-12-22)
-All of this ran in Chromium with SwiftShader, which runs the real WebGPU code on the **processor**. So the speeds say nothing about real graphics cards. Yasser has run it on his own PC, downloading from Hugging Face, and it answered.
+All of this ran in Chromium with SwiftShader, which runs the real WebGPU code on the **processor**. So the speeds say nothing about real graphics cards. Yasser has run it on a home PC, downloading from Hugging Face, and it answered.
 
 | Check | Result |
 |---|---|
