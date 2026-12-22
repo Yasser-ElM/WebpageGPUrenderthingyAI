@@ -31,7 +31,7 @@ export default {
     const main = () => env.HUB.getByName("main");                 // the list of rooms
     const room = (id: string) => env.HUB.getByName(`room:${id}`); // one Durable Object per room
     if (url.pathname === "/api/config") {
-      return Response.json({ mode: "hosted", models: MODELS, splitModels: SPLIT_MODELS, turnstileSiteKey: env.TURNSTILE_SITEKEY || null, limits: { maxPromptChars: LIMITS.maxPromptChars }, addresses: [] }, { headers: { "cache-control": "no-store" } });
+      return Response.json({ mode: "hosted", models: MODELS, splitModels: SPLIT_MODELS, turnstileSiteKey: env.TURNSTILE_SITEKEY || null, limits: { maxPromptChars: LIMITS.maxPromptChars, maxOutputChars: LIMITS.maxOutputChars }, addresses: [] }, { headers: { "cache-control": "no-store" } });
     }
     if (url.pathname === "/healthz" || url.pathname === "/api/status" || url.pathname === "/metrics") {
       return main().fetch(request); // answered by the Durable Object, which owns the state
@@ -56,10 +56,10 @@ export default {
         const no = await main().reserveRoom(ip); if (no) return { ok: false, code: no };
         await room(made.record.id).createRoom(made.record);
         await main().putRoom(card(made.record));
-        return { ok: true, room: card(made.record), code: made.code, ownerKey: made.ownerKey };
+        return { ok: true, room: card(made.record), ownerKey: made.ownerKey };
       },
       info: async (id, code) => (await room(id).roomInfo(code, ip)) as RoomInfo | Fail,
-      setLock: async (id, ownerKey, locked) => (await room(id).lockRoom(ownerKey, locked)) as { ok: true; code: string | null } | Fail,
+      setLock: async (id, ownerKey, access) => (await room(id).lockRoom(ownerKey, access)) as { ok: true } | Fail,
       remove: async (id, ownerKey) => (await room(id).removeRoom(ownerKey, !!env.ADMIN_TOKEN && ownerKey === env.ADMIN_TOKEN)) as { ok: true } | Fail,
     });
     if (r) return new Response(r.body, { status: r.status, headers: r.headers });
@@ -126,7 +126,7 @@ export class HubDO extends DurableObject<Env> {
     this.room = this.open(rec);
   }
   async roomInfo(code: string | undefined, ip: string): Promise<RoomInfo | Fail> { return this.room ? this.room.info(code, ip) : NO_ROOM; }
-  async lockRoom(ownerKey: string | undefined, locked: boolean) { return this.room ? this.room.setLock(ownerKey, locked) : NO_ROOM; }
+  async lockRoom(ownerKey: string | undefined, access: string | null) { return this.room ? this.room.setLock(ownerKey, access) : NO_ROOM; }
   async removeRoom(ownerKey: string | undefined, admin: boolean) { return this.room ? this.room.remove(ownerKey, admin) : NO_ROOM; }
   /** Deletes a room nobody has used for 7 days; otherwise looks again in a day. */
   async alarm(): Promise<void> {

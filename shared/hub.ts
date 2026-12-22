@@ -1,6 +1,6 @@
 import { HEARTBEAT_TIMEOUT_MS, isHealthy, pickWorker, updateLatency, type WorkerInfo } from "./balancer.js";
-import { LIMITS, SlidingWindow, cleanName, netOf, validateChat, type ChatTurn, type Limits } from "./limits.js";
-import { ALL_MODELS, MODELS, SYSTEM_PROMPT, type ModelInfo } from "./models.js";
+import { LIMITS, SlidingWindow, cleanName, netOf, type Limits } from "./limits.js";
+import { ALL_MODELS, MODELS, type ModelInfo } from "./models.js";
 import { nullLogger, type LogFn } from "./log.js";
 import { MAX_OFFER_GB, SplitGroup } from "./split.js";
 import { Metrics, summarize, toPrometheus } from "./metrics.js";
@@ -12,7 +12,7 @@ export interface HubOptions {
   /** Called for each new chat client. Return false to reject (e.g. failed Turnstile check). */
   verifyHuman?: (token: string | undefined, ip: string) => Promise<boolean>;
   now?: () => number;
-  /** Structured event sink. Events carry ids, counts and timings only, never prompt or reply text. */
+  /** Structured event sink. Events carry ids, counts and timings only, never chats, not even sealed ones. */
   log?: LogFn;
   /** Checked for sharing devices and chat users alike before they can do anything. `code` is what they typed. */
   authorize?: (code: string | undefined, ip: string) => Promise<true | { code: string; message: string }>;
@@ -32,22 +32,28 @@ interface Peer {
   role: "new" | "verifying" | "worker" | "client" | "closed";
   worker?: WorkerEntry; client?: ClientEntry;
 }
-interface WorkerEntry extends WorkerInfo { peer: Peer; name: string; served: number; tab: string; mid: string; offerGB: number; send(o: object): void }
+interface WorkerEntry extends WorkerInfo { peer: Peer; name: string; served: number; tab: string; mid: string; offerGB: number; key: string; send(o: object): void }
 /** A device that stopped by itself. Kept in the list for a while so people can see why it is gone. */
 interface Sleeper { id: string; name: string; model: string; served: number; since: number; state: "asleep" | "silent" }
 const SLEEPER_MS = 10 * 60_000, MAX_SLEEPERS = 20;
 interface ClientEntry { peer: Peer; job?: Job }
 interface Job {
-  id: string; client: ClientEntry; model: string; messages: ChatTurn[];
+  id: string; client: ClientEntry; model: string;
   worker?: WorkerEntry; queuedAt: number; dispatchedAt: number;
-  gotFirst: boolean; chars: number; attempts: number; tried: Set<string>; firstAt: number; timer?: ReturnType<typeof setTimeout>;
+  sent: boolean; gotFirst: boolean; pieces: number; attempts: number; tried: Set<string>; firstAt: number; timer?: ReturnType<typeof setTimeout>;
 }
 
 async function groupId(tab: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(tab))); return [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-// NOTE: prompts and replies are only held in memory while a job runs. Nothing is logged or stored.
+const KEY_RE = /^[A-Za-z0-9_-]{87}$/, BOX_RE = /^[A-Za-z0-9_-]{38,}$/; // a P-256 public key; 12 bytes of nonce plus 16 of proof is the least a box can be
+const isBox = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max && BOX_RE.test(v);
+
+/**
+ * Chats pass through here sealed (web/seal.js): the Hub picks a computer and carries boxes it has no key for.
+ * A question stays in the asker's browser until a computer is picked, and boxes are passed on at once, never kept, logged or stored.
+ */
 export class Hub {
   private workers = new Map<string, WorkerEntry>();
   private sleepers = new Map<string, Sleeper>(); // by tab
@@ -200,9 +206,9 @@ export class Hub {
     this.opts.onChange?.();
   }
   /** A model's own output limits where it has them, otherwise the defaults. */
-  private outputLimits(model: string): Pick<Limits, "maxOutputTokens" | "maxOutputChars" | "jobTimeoutMs"> & Pick<ModelInfo, "thinks"> {
+  private outputLimits(model: string): Pick<Limits, "maxOutputTokens" | "jobTimeoutMs"> {
     const m = ALL_MODELS.find((x) => x.id === model);
-    return { thinks: m?.thinks, maxOutputTokens: m?.maxOutputTokens ?? this.lim.maxOutputTokens, maxOutputChars: m?.maxOutputChars ?? this.lim.maxOutputChars, jobTimeoutMs: m?.jobTimeoutMs ?? this.lim.jobTimeoutMs };
+    return { maxOutputTokens: m?.maxOutputTokens ?? this.lim.maxOutputTokens, jobTimeoutMs: m?.jobTimeoutMs ?? this.lim.jobTimeoutMs };
   }
   private count(set: Iterable<{ peer: Peer }>, ip: string): number {
     let n = 0; for (const e of set) if (e.peer.ip === ip) n++; return n;
@@ -236,12 +242,14 @@ export class Hub {
       if (this.count(this.workers.values(), peer.ip) >= this.lim.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "Too many sharing tabs from your network" }); return this.drop(peer, 1008, "too many workers"); }
       const offerGB = typeof m.offerGB === "number" && m.offerGB > 0 && m.offerGB <= MAX_OFFER_GB ? m.offerGB : 0;
       if (this.split && !offerGB) { this.send(peer, { type: "error", code: "bad_model", message: "The page couldn't tell how much graphics memory this computer has. Reload it and try again." }); return this.drop(peer, 1008, "bad offer"); }
+      // No key means a page from before chats were sealed. bad_model is an error those pages stop at instead of retrying.
+      if (typeof m.key !== "string" || !KEY_RE.test(m.key)) { this.send(peer, { type: "error", code: "bad_model", message: "This page is out of date. Reload it to keep helping." }); return this.drop(peer, 1008, "no key"); }
       const tab = typeof m.tab === "string" ? m.tab.slice(0, 40) : this.split ? crypto.randomUUID() : peer.id;
       // The same tab keeps its place in the group when it reconnects. Others see only this hash, so they can't pose as it.
       if (this.split) peer.role = "verifying"; // nothing else is accepted while the hash is worked out
       const mid = this.split ? await groupId(tab) : ""; if ((peer.role as string) === "closed") return;
       if (this.count(this.workers.values(), peer.ip) >= this.lim.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "Too many sharing tabs from your network" }); return this.drop(peer, 1008, "too many workers"); } // others may have joined meanwhile
-      const w: WorkerEntry = { id: peer.id, model: m.model, inflight: 0, maxConcurrent: this.split ? 0 : 1, mid, offerGB, send: (o) => this.send(peer, o), latencyMs: 1000, lastSeen: this.now(), peer, name: cleanName(m.name, "Unnamed device"), served: 0, tab };
+      const w: WorkerEntry = { id: peer.id, model: m.model, inflight: 0, maxConcurrent: this.split ? 0 : 1, mid, offerGB, key: m.key, send: (o) => this.send(peer, o), latencyMs: 1000, lastSeen: this.now(), peer, name: cleanName(m.name, "Unnamed device"), served: 0, tab };
       w.served = this.sleepers.get(w.tab)?.served ?? 0; this.sleepers.delete(w.tab);
       peer.role = "worker"; peer.worker = w; this.workers.set(w.id, w);
       this.metrics.inc("workers_registered"); this.log("info", "worker_joined", { worker: w.id, model: w.model });
@@ -272,6 +280,7 @@ export class Hub {
   private clientMsg(peer: Peer, m: any): void {
     const c = peer.client!;
     if (m.type === "cancel") { if (c.job) this.cancelJob(c.job, "cancelled"); return; }
+    if (m.type === "question") return this.deliver(c.job, m);
     if (m.type !== "chat") return;
     this.metrics.inc("chat_requests");
     const err = (code: string, message: string, extra: object = {}) => {
@@ -281,8 +290,7 @@ export class Hub {
     };
     if (c.job) return err("busy", "Wait for the current answer to finish.");
     if (typeof m.model !== "string" || !this.allowed(m.model)) return err("bad_model", "Unknown model");
-    const v = validateChat(m);
-    if (!v.ok) return err("bad_request", v.message);
+    if (m.messages !== undefined) return err("bad_request", "This page is out of date. Reload it and ask again."); // chats are only accepted sealed
     const now = this.now();
     const wait = this.ipLimiter.take(peer.ip, now) || this.connLimiter.take(peer.id, now);
     if (wait) return err("rate_limited", "Slow down a little.", { retryAfterMs: wait });
@@ -292,7 +300,7 @@ export class Hub {
     if (this.split && !this.split.ready) return err("no_workers", "The model isn't loaded yet.");
     if (![...this.workers.values()].some((w) => w.model === m.model && isHealthy(w, now))) return err("no_workers", "Nobody is sharing this model right now.");
     if (this.queue.length >= this.lim.queueMax) return err("busy", "The queue is full. Try again soon.");
-    const job: Job = { id: crypto.randomUUID(), client: c, model: m.model, messages: v.messages, queuedAt: now, dispatchedAt: 0, gotFirst: false, chars: 0, attempts: 0, tried: new Set(), firstAt: 0 };
+    const job: Job = { id: crypto.randomUUID(), client: c, model: m.model, queuedAt: now, dispatchedAt: 0, sent: false, gotFirst: false, pieces: 0, attempts: 0, tried: new Set(), firstAt: 0 };
     c.job = job; this.queue.push(job);
     this.log("info", "job_queued", { job: job.id, model: job.model, queueDepth: this.queue.length });
     this.send(peer, { type: "queued", position: this.queue.length });
@@ -306,18 +314,24 @@ export class Hub {
       const w = pickWorker(this.workers.values(), j.model, now, j.tried);
       if (!w) { i++; continue; }
       this.queue.splice(i, 1);
-      w.inflight++; j.worker = w; j.dispatchedAt = now; j.gotFirst = false; j.chars = 0;
+      w.inflight++; j.worker = w; j.dispatchedAt = now; j.sent = false; j.gotFirst = false; j.pieces = 0;
       this.jobs.set(j.id, j);
       this.metrics.queueWait.observe(now - j.queuedAt);
-      // Stuck-worker guard: a donor that never produces a first token is retried elsewhere.
-      j.timer = setTimeout(() => this.retryOrFail(j, "timeout", "The device answering took too long."), this.lim.firstTokenTimeoutMs);
+      j.timer = setTimeout(() => this.failJob(j, "question_timeout", "Your question didn't arrive in time. Try again."), this.lim.questionTimeoutMs);
       this.log("info", "job_dispatched", { job: j.id, worker: w.id, model: j.model, queueWaitMs: now - j.queuedAt, attempt: j.attempts });
-      const { thinks, maxOutputTokens } = this.outputLimits(j.model);
-      // DeepSeek's model card says not to use a system prompt with R1 models.
-      this.send(w.peer, { type: "job", id: j.id, messages: thinks ? j.messages : [{ role: "system", content: SYSTEM_PROMPT }, ...j.messages], maxTokens: maxOutputTokens, ...(this.split && { chat: j.client.peer.id }) });
-      this.send(j.client.peer, { type: "routed" });
+      this.send(j.client.peer, { type: "routed", to: w.id, key: w.key }); // their page seals the question to this computer's key
     }
   }
+  /** The sealed question for the computer that was just picked. */
+  private deliver(j: Job | undefined, m: any): void {
+    const w = j?.worker; if (!j || !w || j.sent || m.to !== w.id) return; // meant for a computer that has left since
+    if (typeof m.key !== "string" || !KEY_RE.test(m.key) || !isBox(m.box, this.lim.maxQuestionBox)) return this.failJob(j, "bad_request", "That question couldn't be sent. Reload the page and try again.");
+    j.sent = true; j.dispatchedAt = this.now(); if (j.timer) clearTimeout(j.timer);
+    // Stuck-worker guard: a donor that never produces a first token is retried elsewhere.
+    j.timer = setTimeout(() => this.retryOrFail(j, "timeout", "The device answering took too long."), this.lim.firstTokenTimeoutMs);
+    this.send(w.peer, { type: "job", id: j.id, key: m.key, box: m.box, maxTokens: this.outputLimits(j.model).maxOutputTokens, ...(this.split && { chat: j.client.peer.id }) });
+  }
+  private stopWorker(job: Job): void { if (job.worker && job.sent) this.send(job.worker.peer, { type: "cancel", id: job.id }); }
 
   private workerMsg(peer: Peer, m: any): void {
     const w = peer.worker!;
@@ -328,23 +342,23 @@ export class Hub {
     if (this.split?.message(w.mid, m)) return;
     if (typeof m.id !== "string") return;
     const job = this.jobs.get(m.id);
-    if (!job || job.worker !== w) return;
+    if (!job || job.worker !== w || !job.sent) return;
     if (m.type === "delta") {
-      if (typeof m.text !== "string" || !m.text) return; // an empty piece must not count as "started answering"
-      const text = m.text.slice(0, this.lim.maxDeltaChars);
+      if (!isBox(m.box, this.lim.maxAnswerBox)) return; // an empty piece must not count as "started answering"
       if (!job.gotFirst) {
         const t = this.now(); job.gotFirst = true; job.firstAt = t; updateLatency(w, t - job.dispatchedAt);
         this.metrics.ttft.observe(t - job.dispatchedAt);
         if (job.timer) clearTimeout(job.timer);
         job.timer = setTimeout(() => this.failJob(job, "timeout", "The device answering took too long."), this.outputLimits(job.model).jobTimeoutMs);
       }
-      job.chars += text.length;
-      this.send(job.client.peer, { type: "delta", text });
-      if (job.chars > this.outputLimits(job.model).maxOutputChars) { this.send(w.peer, { type: "cancel", id: job.id }); this.complete(job, { truncated: true }); }
+      this.send(job.client.peer, { type: "delta", box: m.box });
+      if (++job.pieces >= 2 * this.outputLimits(job.model).maxOutputTokens) { this.stopWorker(job); this.complete(job, { truncated: true }); } // one piece is about one token
     } else if (m.type === "done") {
-      if (!job.chars) return this.retryOrFail(job, "worker_error", "The device answering sent nothing back. Try again."); // broken or fake: let another device try
+      if (!job.pieces) return this.retryOrFail(job, "worker_error", "The device answering sent nothing back. Try again."); // broken or fake: let another device try
       const tps = typeof m.tokensPerSec === "number" && isFinite(m.tokensPerSec) ? Math.max(0, Math.min(1000, m.tokensPerSec)) : undefined;
-      this.complete(job, { tokensPerSec: tps, ...(m.truncated === true && { truncated: true }) });
+      this.complete(job, { tokensPerSec: tps, ...(m.truncated === true && { truncated: true }) }, isBox(m.box, this.lim.maxAnswerBox) ? m.box : undefined);
+    } else if (m.type === "error" && m.unopened === true) { // sealed for another key or with another room code: asking someone else hides the problem
+      this.failJob(job, "unopened", "The computer that was picked couldn't open your question, so nobody read it. The lock may have been swapped on the way. Reload the page and try again.");
     } else if (m.type === "error") {
       this.retryOrFail(job, "worker_error", "The device answering hit an error. Try again.");
     }
@@ -363,25 +377,24 @@ export class Hub {
     job.client.job = undefined;
     this.dispatch();
   }
-  private complete(job: Job, extra: { tokensPerSec?: number; truncated?: boolean }): void {
+  private complete(job: Job, extra: { tokensPerSec?: number; truncated?: boolean }, box?: string): void {
     const now = this.now(), wid = job.worker?.id;
     this.metrics.e2e.observe(now - job.queuedAt); this.metrics.recordSuccess();
     if (job.worker) job.worker.served++;
     if (extra.truncated) this.metrics.inc("chat_truncated");
-    this.log("info", "job_done", { job: job.id, worker: wid, model: job.model, ttftMs: job.firstAt ? job.firstAt - job.dispatchedAt : null, totalMs: now - job.queuedAt, chars: job.chars, attempts: job.attempts, ...extra });
-    this.finish(job); this.send(job.client.peer, { type: "done", ...extra });
+    this.log("info", "job_done", { job: job.id, worker: wid, model: job.model, ttftMs: job.firstAt ? job.firstAt - job.dispatchedAt : null, totalMs: now - job.queuedAt, pieces: job.pieces, attempts: job.attempts, ...extra });
+    this.finish(job); this.send(job.client.peer, { type: "done", ...extra, box });
   }
   private failJob(job: Job, code: string, message: string): void {
     const w = job.worker;
-    if (w) this.send(w.peer, { type: "cancel", id: job.id });
-    this.finish(job);
+    this.stopWorker(job); this.finish(job);
     job.worker = w; this.reportError(job, code, message); job.worker = undefined;
   }
   /** Worker-side fault. Retry (from scratch) on a different donor, up to this.lim.maxRetries; then tell the user. */
   private retryOrFail(job: Job, code: string, message: string): void {
     if (job.attempts >= this.lim.maxRetries) return this.failJob(job, code, message);
     const w = job.worker;
-    if (w) { this.send(w.peer, { type: "cancel", id: job.id }); job.tried.add(w.id); }
+    if (w) { this.stopWorker(job); job.tried.add(w.id); }
     this.release(job);
     this.requeue(job, code);
     this.dispatch();
@@ -391,13 +404,13 @@ export class Hub {
     job.attempts++; this.queue.unshift(job);
     this.metrics.inc("failovers"); if (midStream) this.metrics.inc("failovers_mid_stream");
     this.log("warn", "job_failover", { job: job.id, model: job.model, reason, attempt: job.attempts, midStream });
-    if (midStream) { job.gotFirst = false; job.chars = 0; this.send(job.client.peer, { type: "restart" }); } // client discards the partial answer
+    if (midStream) { job.gotFirst = false; job.pieces = 0; this.send(job.client.peer, { type: "restart" }); } // client discards the partial answer
     this.send(job.client.peer, { type: "queued", position: 1, retry: true });
   }
   private cancelJob(job: Job, _why: string): void {
     const qi = this.queue.indexOf(job);
     if (qi >= 0) { this.queue.splice(qi, 1); job.client.job = undefined; this.metrics.inc("chat_cancelled"); this.send(job.client.peer, { type: "done", cancelled: true }); return; }
-    if (job.worker) this.send(job.worker.peer, { type: "cancel", id: job.id });
+    this.stopWorker(job);
     this.metrics.inc("chat_cancelled");
     const client = job.client; this.finish(job);
     this.send(client.peer, { type: "done", cancelled: true });
@@ -423,7 +436,7 @@ export class Hub {
       if (c.job) {
         const qi = this.queue.indexOf(c.job);
         if (qi >= 0) this.queue.splice(qi, 1);
-        else { if (c.job.worker) this.send(c.job.worker.peer, { type: "cancel", id: c.job.id }); this.finish(c.job); }
+        else { this.stopWorker(c.job); this.finish(c.job); }
       }
     }
   }

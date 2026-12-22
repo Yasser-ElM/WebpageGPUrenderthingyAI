@@ -10,10 +10,12 @@ import type { OpsResult } from "./ops.js";
  * another room. Every room is listed in the Directory, where anyone can find it.
  *
  *   id        routes a connection to the right Hub. Not secret: it is in the public list and in URLs.
- *   code      locked rooms only. Needed to chat, share a device or see who is inside.
+ *   code      locked rooms only. Needed to chat, share a device or see who is inside. Made in the owner's browser and never
+ *             sent here: browsers send a value worked out from it (web/seal.js, codeKeys), called "access" below, because the
+ *             code itself also protects chats from the matchmaker.
  *   ownerKey  given only to the browser that made the room. Needed to lock, unlock or delete it.
  *
- * Only SHA-256 hashes of the code and the owner key are stored.
+ * Only SHA-256 hashes of the access value and the owner key are stored.
  */
 export interface RoomCard { id: string; name: string; model: string; locked: boolean; createdAt: number }
 export interface RoomRecord { id: string; name: string; model: string; codeHash: string | null; ownerHash: string; createdAt: number; lastUsedAt: number }
@@ -31,13 +33,8 @@ const TOUCH_MS = 3600_000;
 const REPORT_EVERY_MS = 20_000;                // even when nothing changed, so the Directory knows the room is alive
 const WRONG_CODES = 10, WRONG_CODES_MS = 10 * 60_000; // per IP and room
 
-const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no I, L, O, 0 or 1
-/** Eight characters, about 40 random bits. Guessing is limited per IP, so this is out of reach online. */
-export function newCode(): string {
-  let s = "";
-  while (s.length < 8) { const b = crypto.getRandomValues(new Uint8Array(1))[0]; if (b < 248) s += LETTERS[b % 31]; } // 248 = 8 x 31: no bias
-  return s.slice(0, 4) + "-" + s.slice(4);
-}
+/** What a browser sends in place of a new room code. */
+export const ACCESS_RE = /^[0-9A-F]{64}$/;
 const tidy = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 function randomToken(bytes: number): string {
@@ -48,15 +45,17 @@ export async function sha256(s: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
   return [...d].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
+const isAccess = (v: unknown): v is string => typeof v === "string" && ACCESS_RE.test(v);
 const hashCode = (id: string, code: string) => sha256(`${id}:${tidy(code)}`);
 
-export interface NewRoom { name?: unknown; model?: unknown; locked?: unknown }
+/** `access` (checked by the caller) makes it a locked room. */
+export interface NewRoom { name?: unknown; model?: unknown; access?: string | null }
 /** Returns null if the model is not on the list. Without one, the smallest is used. */
-export async function newRoom(o: NewRoom, now = Date.now()): Promise<{ record: RoomRecord; code: string | null; ownerKey: string } | null> {
+export async function newRoom(o: NewRoom, now = Date.now()): Promise<{ record: RoomRecord; ownerKey: string } | null> {
   const model = o.model === undefined ? MODELS[0].id : ALL_MODELS.find((m) => m.id === o.model)?.id;
   if (!model) return null;
-  const id = randomToken(9), code = o.locked === true ? newCode() : null, ownerKey = randomToken(16);
-  return { record: { id, name: cleanName(o.name, "Untitled room"), model, codeHash: code && (await hashCode(id, code)), ownerHash: await sha256(ownerKey), createdAt: now, lastUsedAt: now }, code, ownerKey };
+  const id = randomToken(9), code = o.access ?? null, ownerKey = randomToken(16);
+  return { record: { id, name: cleanName(o.name, "Untitled room"), model, codeHash: code && (await hashCode(id, code)), ownerHash: await sha256(ownerKey), createdAt: now, lastUsedAt: now }, ownerKey };
 }
 export const card = (r: RoomRecord): RoomCard => ({ id: r.id, name: r.name, model: r.model, locked: r.codeHash !== null, createdAt: r.createdAt });
 
@@ -125,14 +124,14 @@ export class Room {
     await this.touch();
     return { ok: true, room: this.card, status: this.hub.status(), devices: this.hub.devices() };
   }
-  /** Lock the room with a new code, or unlock it. Everyone inside is disconnected and rejoins. */
-  async setLock(ownerKey: string | undefined, locked: boolean): Promise<{ ok: true; code: string | null } | Fail> {
+  /** Lock the room with a new code's access value, or unlock it (null). Everyone inside is disconnected and rejoins. */
+  async setLock(ownerKey: string | undefined, access: string | null): Promise<{ ok: true } | Fail> {
     if (!(await this.isOwner(ownerKey))) return { ok: false, code: "not_owner" };
-    const code = locked ? newCode() : null, codeHash = code && (await hashCode(this.record.id, code));
+    const codeHash = access && (await hashCode(this.record.id, access));
     if (this.gone) return { ok: false, code: "no_room" };
     this.replace({ ...this.record, codeHash });
     await this.hooks.save(this.record);
-    return { ok: true, code };
+    return { ok: true };
   }
   /** Take over a new record. If the lock changed, everyone is disconnected. */
   private replace(record: RoomRecord): void {
@@ -175,9 +174,9 @@ export class Room {
 /** What each runtime (Node, Cloudflare) has to provide. */
 export interface RoomBackend {
   list(): Promise<(RoomCard & RoomLive)[]>;
-  create(o: NewRoom, turnstile: unknown): Promise<{ ok: true; room: RoomCard; code: string | null; ownerKey: string } | { ok: false; code: "rate_limited" | "human_check" | "full" | "bad_model" }>;
+  create(o: NewRoom, turnstile: unknown): Promise<{ ok: true; room: RoomCard; ownerKey: string } | { ok: false; code: "rate_limited" | "human_check" | "full" | "bad_model" }>;
   info(id: string, code?: string): Promise<RoomInfo | Fail>;
-  setLock(id: string, ownerKey: string | undefined, locked: boolean): Promise<{ ok: true; code: string | null } | Fail>;
+  setLock(id: string, ownerKey: string | undefined, access: string | null): Promise<{ ok: true } | Fail>;
   remove(id: string, ownerKey?: string): Promise<{ ok: true } | Fail>;
 }
 
@@ -192,15 +191,15 @@ const ERRORS = {
   human_check: [403, "Human check failed. Reload the page."],
   full: [503, "There are too many rooms right now. Join one, or try again later."],
   bad_model: [400, "Pick a model from the list."],
-  bad_request: [400, "Bad request."],
+  bad_request: [400, "That didn't work. Reload the page and try again."],
   bad_method: [405, "Method not allowed."],
 } satisfies Record<string, [number, string]>;
 
 /**
  * GET    /api/rooms                                 -> {rooms}
- * POST   /api/rooms              {name,model,locked} -> {room, code, ownerKey}
- * GET    /api/rooms/:id          Bearer code        -> room, live status, devices
- * POST   /api/rooms/:id/lock     Bearer ownerKey    -> {code}  (also replaces an old code)
+ * POST   /api/rooms              {name,model,access?} -> {room, ownerKey}   (access = locked)
+ * GET    /api/rooms/:id          Bearer access      -> room, live status, devices
+ * POST   /api/rooms/:id/lock     Bearer ownerKey, {access}  (also replaces an old code)
  * POST   /api/rooms/:id/unlock   Bearer ownerKey
  * DELETE /api/rooms/:id          Bearer ownerKey, or the site's ADMIN_TOKEN
  * Returns null for any other path.
@@ -218,15 +217,19 @@ export async function handleRooms(req: { method: string; pathname: string; autho
     let b: any;
     try { b = JSON.parse(await req.body()); } catch { return fail("bad_request"); }
     if (!b || typeof b !== "object") return fail("bad_request");
-    const r = await backend.create({ name: b.name, model: b.model, locked: b.locked }, b.turnstile);
-    return r.ok ? json(201, { room: r.room, id: r.room.id, code: r.code, ownerKey: r.ownerKey }) : fail(r.code);
+    if ((b.locked || b.access !== undefined) && !isAccess(b.access)) return fail("bad_request"); // "locked" alone comes from an old page, and must not end up as an open room
+    const r = await backend.create({ name: b.name, model: b.model, access: b.access ?? null }, b.turnstile);
+    return r.ok ? json(201, { room: r.room, id: r.room.id, ownerKey: r.ownerKey }) : fail(r.code);
   }
   const [id, action, ...rest] = req.pathname.slice("/api/rooms/".length).split("/");
   if (!ROOM_ID_RE.test(id) || rest.length) return fail("no_room");
   const secret = /^Bearer (\S+)$/.exec(req.authorization ?? "")?.[1];
   if (action === undefined && req.method === "GET") { const r = await backend.info(id, secret); return r.ok ? json(200, r) : fail(r.code, r.room && { room: r.room }); }
   if (action === undefined && req.method === "DELETE") { const r = await backend.remove(id, secret); return r.ok ? json(200, { ok: true }) : fail(r.code); }
-  if ((action === "lock" || action === "unlock") && req.method === "POST") { const r = await backend.setLock(id, secret, action === "lock"); return r.ok ? json(200, { code: r.code }) : fail(r.code); }
+  if ((action === "lock" || action === "unlock") && req.method === "POST") {
+    let access: unknown = null; if (action === "lock") { try { access = JSON.parse(await req.body())?.access; } catch { /* refused below */ } if (!isAccess(access)) return fail("bad_request"); }
+    const r = await backend.setLock(id, secret, access as string | null); return r.ok ? json(200, { ok: true }) : fail(r.code);
+  }
   return fail("bad_method");
 }
 

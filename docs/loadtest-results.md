@@ -28,6 +28,9 @@ All times in ms as p50 / p95 / p99.
 - **Abuse is contained.** The abusive IP got 8 of 200 requests through (per-connection limit of 8/min) and 192 were rejected with `rate_limited`, while 60 of 60 legitimate requests succeeded.
 - Server memory after the whole run (about 1,400 requests, up to 120 connections): about 101 MB RSS.
 
+## After chats were sealed
+These numbers are from before sealed chats, which add one message each way (the asker gets the key, then sends the question). A re-run on 2026-12-22, on a machine that was also busy with other tests, gave the same picture: every steady, chaos and legitimate request succeeded, overload served 60 and refused 60, and the overhead was 1 ms p50, 4 ms p99. One difference: of the abusive IP's 200 requests 8 got through, 96 were rejected and 96 were never handled, because the message cap added since then closes a flooding connection. The simulated tabs send stand-in boxes, so it does not measure the sealing itself.
+
 ## Reproduce
 ```
 npm ci
