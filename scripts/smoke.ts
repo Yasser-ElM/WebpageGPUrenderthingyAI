@@ -9,6 +9,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
+// @ts-ignore the pages' own code, plain JavaScript
+import { codeKeys, createHelper, newCode, sealQuestion } from "../web/seal.js";
 
 const MODEL = "gemma3-1b-it-q4f16_1-MLC";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -35,41 +37,42 @@ class Tab {
 }
 /** One fake device and one chat user: the answer must come back. */
 async function chatOnce(base: string, room: R, check?: () => Promise<void>) {
-  const w = await Tab.open(base, room, { role: "worker", model: MODEL, name: "smoke device" }); await w.until("registered");
+  const helper = await createHelper({ room: room.id }), messages = [{ role: "user", content: "hi" }];
+  const w = await Tab.open(base, room, { role: "worker", model: MODEL, name: "smoke device", key: helper.pub }); await w.until("registered");
   const c = await Tab.open(base, room, { role: "client" }); await c.until("stats");
-  c.send({ type: "chat", model: MODEL, messages: [{ role: "user", content: "hi" }] });
-  const job = await w.until("job"); w.send({ type: "delta", id: job.id, text: "ok" }); w.send({ type: "done", id: job.id });
-  assert.equal((await c.until("done", "error")).type, "done"); assert.equal(c.msgs.find((m) => m.type === "delta").text, "ok");
+  c.send({ type: "chat", model: MODEL }); const to = await c.until("routed"), mine = await sealQuestion({ helper: to.key, room: room.id, messages }); c.send({ type: "question", to: to.to, key: mine.key, box: mine.box });
+  const job = await w.until("job"), chat = await helper.open(job, (m: object) => w.send({ id: job.id, ...m })); assert.deepEqual(chat.messages, messages); chat.say("ok"); chat.end({});
+  const done = await c.until("done", "error"); assert.equal(done.type, "done"); assert.equal((await mine.open(c.msgs.find((m) => m.type === "delta").box)).t, "ok"); assert.ok((await mine.open(done.box)).end);
   await check?.(); w.close(); c.close();
 }
 const get = (url: string, secret?: string) => fetch(url, { headers: secret ? { authorization: `Bearer ${secret}` } : {} });
 
 async function site(base: string) {
   const h: any = await (await get(`${base}/healthz`)).json(); assert.equal(h.ok, true);
-  for (const p of ["/", "/rooms", "/welcome", "/settings", "/chat", "/share", "/donate", "/devices", "/cluster", "/status", "/host", "/check", "/privacy", "/app.js", "/room.js", "/share.js", "/engine.js", "/theme.js", "/icon.svg"]) assert.equal((await get(base + p)).status, 200, p);
+  for (const p of ["/", "/rooms", "/welcome", "/settings", "/chat", "/share", "/donate", "/devices", "/cluster", "/status", "/host", "/check", "/privacy", "/app.js", "/room.js", "/seal.js", "/share.js", "/engine.js", "/theme.js", "/icon.svg"]) assert.equal((await get(base + p)).status, 200, p);
   assert.match(await (await get(`${base}/metrics`)).text(), /gpushare_rooms \d/);
 }
 async function make(base: string, body: object): Promise<any> {
   const r = await fetch(`${base}/api/rooms`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: MODEL, ...body }) }); assert.equal(r.status, 201); return r.json();
 }
 const listed = async (base: string, id: string) => ((await (await get(`${base}/api/rooms`)).json()) as any).rooms.find((r: any) => r.id === id);
-const act = (method: string, url: string, secret: string) => fetch(url, { method, headers: { authorization: `Bearer ${secret}` } });
+const act = (method: string, url: string, secret: string, body?: object) => fetch(url, { method, headers: { authorization: `Bearer ${secret}`, ...(body && { "content-type": "application/json" }) }, body: body && JSON.stringify(body) });
 
 async function rooms(base: string) {
   // an open room: listed, anyone can use it, and it counts towards the site's totals
-  const o = await make(base, { name: "Smoke open" }); assert.equal(o.code, null);
+  const o = await make(base, { name: "Smoke open" }); assert.equal(o.room.locked, false);
   await chatOnce(base, o, async () => { await sleep(300); const l = await listed(base, o.id); assert.equal(l.devices, 1); assert.equal(l.locked, false); });
   let done = 0; for (let i = 0; i < 40 && !done; i++) { await sleep(250); done = ((await (await get(`${base}/api/status`)).json()) as any).requests.completed; } assert.ok(done >= 1);
   assert.equal((await act("DELETE", `${base}/api/rooms/${o.id}`, o.ownerKey)).status, 200); assert.equal(await listed(base, o.id), undefined);
   // a locked room
-  const r = await make(base, { name: "Smoke locked", locked: true }), url = `${base}/api/rooms/${r.id}`; assert.ok((await listed(base, r.id)).locked);
+  const lock = async () => (await codeKeys(newCode())).access, code = await lock(), r = { ...(await make(base, { name: "Smoke locked", access: code })), code }, url = `${base}/api/rooms/${r.id}`; assert.ok((await listed(base, r.id)).locked);
   await chatOnce(base, r, async () => { const i: any = await (await get(url, r.code)).json(); assert.equal(i.room.name, "Smoke locked"); assert.equal(i.devices[0].name, "smoke device"); });
   assert.equal((await get(url)).status, 403);
   assert.equal((await (await Tab.open(base, { id: r.id, code: "wrong" }, { role: "client" })).until("error")).code, "wrong_code");
   assert.equal((await (await Tab.open(base, { id: "AAAAAAAAAAAA" }, { role: "client" })).until("error")).code, "no_room");
-  const again: any = await (await act("POST", `${url}/lock`, r.ownerKey)).json();
-  assert.equal((await get(url, r.code)).status, 403); await chatOnce(base, { id: r.id, code: again.code });
-  assert.equal((await act("DELETE", url, r.ownerKey)).status, 200); assert.equal((await get(url, again.code)).status, 404);
+  const again = await lock(); assert.equal((await act("POST", `${url}/lock`, r.ownerKey, { access: again })).status, 200);
+  assert.equal((await get(url, r.code)).status, 403); await chatOnce(base, { id: r.id, code: again });
+  assert.equal((await act("DELETE", url, r.ownerKey)).status, 200); assert.equal((await get(url, again)).status, 404);
 }
 async function withServer(port: number, args: string[], run: (base: string) => Promise<void>) {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "gpushare-smoke-"));

@@ -3,34 +3,37 @@ import assert from "node:assert/strict";
 import type { Conn } from "./hub.js";
 import { Directory } from "./directory.js";
 import { MODELS } from "./models.js";
+import { KEY, box, question } from "./fake.js";
 import { cleanName } from "./limits.js";
 import { jsonLogger } from "./log.js";
-import { ROOM_IDLE_MS, Room, card, handleRooms, newCode, newRoom, sha256, type RoomBackend, type RoomRecord, type RoomReport } from "./rooms.js";
+import { ROOM_IDLE_MS, Room, card, handleRooms, newRoom, sha256, type RoomBackend, type RoomRecord, type RoomReport } from "./rooms.js";
 
 const M = MODELS[1].id;
 class Fake implements Conn {
-  got: any[] = []; closed = false;
-  send(d: string) { this.got.push(JSON.parse(d)); }
+  got: any[] = []; closed = false; answer = (_m: any) => {};
+  send(d: string) { const m = JSON.parse(d); this.got.push(m); if (m.type === "routed") this.answer(m); }
   close() { this.closed = true; }
   last(type: string) { return [...this.got].reverse().find((m) => m.type === type); }
 }
+/** What a browser sends for a room code: see codeKeys in web/seal.js. */
+const access = () => sha256(crypto.randomUUID()).then((s) => s.toUpperCase());
 const settle = () => new Promise((r) => setTimeout(r, 20)); // code checks are async (WebCrypto)
 const make = async (opts: { locked?: boolean; now?: () => number; log?: (l: string) => void } = {}) => {
-  const { record, code, ownerKey } = (await newRoom({ name: "Home", model: M, locked: opts.locked ?? true }, opts.now?.()))!;
+  const code = opts.locked ?? true ? await access() : undefined, { record, ownerKey } = (await newRoom({ name: "Home", model: M, access: code }, opts.now?.()))!;
   const saves: (RoomRecord | null)[] = [], reports: RoomReport[] = [];
   const room = new Room(record, { save: (r) => saves.push(r), report: (r) => reports.push(r), log: opts.log && jsonLogger(opts.log), now: opts.now });
-  const join = async (hello: object, ip = "1.1.1.1") => { const c = new Fake(); const s = room.hub.connect(c, ip); s.message(JSON.stringify({ type: "hello", ...hello })); await settle(); return { c, s, say: (o: object) => s.message(JSON.stringify(o)) }; };
-  return { room, record, code: code ?? undefined, ownerKey, saves, reports, join };
+  const join = async (hello: object, ip = "1.1.1.1") => { const c = new Fake(); const s = room.hub.connect(c, ip); c.answer = (m) => s.message(JSON.stringify(question(m))); s.message(JSON.stringify({ type: "hello", key: KEY, ...hello })); await settle(); return { c, s, say: (o: object) => s.message(JSON.stringify(o)) }; };
+  return { room, record, code, ownerKey, saves, reports, join };
 };
-const ask = { type: "chat", model: M, messages: [{ role: "user", content: "hi" }] };
+const ask = { type: "chat", model: M };
 
 test("open room: anyone can chat and share, but only with the room's model", async () => {
   const { join, room, code } = await make({ locked: false }); assert.equal(code, undefined);
   const w = await join({ role: "worker", model: M, name: "Gaming PC" }), c = await join({ role: "client" }, "2.2.2.2");
   assert.equal((await join({ role: "worker", model: MODELS[0].id })).c.last("error").code, "bad_model");
   c.say({ ...ask, model: MODELS[0].id }); assert.equal(c.c.last("error").code, "bad_model");
-  c.say(ask); const job = w.c.last("job"); w.say({ type: "delta", id: job.id, text: "yo" }); w.say({ type: "done", id: job.id });
-  assert.equal(c.c.last("delta").text, "yo"); assert.ok(c.c.last("done"));
+  c.say(ask); const job = w.c.last("job"); w.say({ type: "delta", id: job.id, box: box("yo") }); w.say({ type: "done", id: job.id });
+  assert.equal(c.c.last("delta").box, box("yo")); assert.ok(c.c.last("done"));
   const info = await room.info(undefined, "3.3.3.3"); assert.ok(info.ok);
   assert.deepEqual(info.devices.map((d) => [d.name, d.served, d.state]), [["Gaming PC", 1, "idle"]]);
   assert.ok(!JSON.stringify(info).includes("1.1.1.1"), "no IP addresses");
@@ -45,12 +48,10 @@ test("locked room: sharing, chatting and looking inside all need the code", asyn
   }
   assert.equal(room.hub.devices().length, 0);
   const no = await room.info(undefined, "9.9.9.9"); assert.ok(!no.ok); assert.equal(no.room?.name, "Home"); assert.ok(!("devices" in no));
-  const typed = code!.toLowerCase().replace("-", " "); // people type it their own way
-  const w = await join({ role: "worker", model: M, code: typed }); assert.ok(w.c.last("registered")); w.s.close();
+  const w = await join({ role: "worker", model: M, code }); assert.ok(w.c.last("registered")); w.s.close();
 });
 
-test("room codes are easy to read and guesses are limited, even in parallel", async () => {
-  for (let i = 0; i < 50; i++) assert.match(newCode(), /^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);
+test("guesses at a room code are limited, even in parallel", async () => {
   let t = 1_000_000; const { room, code } = await make({ now: () => t });
   const tries = await Promise.all(Array.from({ length: 40 }, () => room.info("AAAA-AAAA", "6.6.6.6")));
   assert.equal(tries.filter((r) => !r.ok && r.code === "wrong_code").length, 10);
@@ -77,20 +78,20 @@ test("a whole classroom behind one IP can join a locked room", async () => {
 test("locking and unlocking need the owner key, disconnect everyone and change who gets in", async () => {
   const { room, code, ownerKey, join, saves } = await make();
   const w = await join({ role: "worker", model: M, code });
-  assert.equal((await room.setLock(code, false)).ok, false); assert.ok(!w.c.closed);
-  const again = await room.setLock(ownerKey, true); assert.ok(again.ok && again.code && again.code !== code);
+  const next = await access(); assert.equal((await room.setLock(code, null)).ok, false); assert.ok(!w.c.closed);
+  assert.deepEqual(await room.setLock(ownerKey, next), { ok: true });
   assert.ok(w.c.closed); assert.equal(w.c.last("error").code, "need_code"); assert.equal(room.hub.devices().length, 0);
-  assert.equal((await room.info(code, "2.2.2.2")).ok, false); assert.ok((await room.info(again.code, "2.2.2.2")).ok);
-  const c = await join({ role: "client", code: again.code });
-  const open = await room.setLock(ownerKey, false); assert.deepEqual(open, { ok: true, code: null });
+  assert.equal((await room.info(code, "2.2.2.2")).ok, false); assert.ok((await room.info(next, "2.2.2.2")).ok);
+  const c = await join({ role: "client", code: next });
+  const open = await room.setLock(ownerKey, null); assert.deepEqual(open, { ok: true });
   assert.equal(c.c.last("error").code, "room_changed"); assert.equal(saves.at(-1)!.codeHash, null); assert.equal(room.card.locked, false);
   const free = await join({ role: "client" }); assert.ok(free.c.last("stats")); free.s.close();
 });
 
 test("someone who joins with the old code while the lock changes is refused", async () => {
   const { room, code, ownerKey } = await make();
-  const c = new Fake(), before = room.hub, locking = room.setLock(ownerKey, true);
-  before.connect(c, "1.1.1.1").message(JSON.stringify({ type: "hello", role: "worker", model: M, code }));
+  const c = new Fake(), before = room.hub, locking = room.setLock(ownerKey, await access());
+  before.connect(c, "1.1.1.1").message(JSON.stringify({ type: "hello", role: "worker", model: M, key: KEY, code }));
   await locking; await settle();
   assert.ok(c.closed); assert.equal(before.devices().length + room.hub.devices().length, 0);
 });
@@ -114,7 +115,7 @@ test("idle rooms expire, used ones do not", async () => {
 
 test("codes and owner keys are never stored or logged", async () => {
   const lines: string[] = []; const { record, code, ownerKey, join, room, saves } = await make({ log: (l) => lines.push(l) });
-  const w = await join({ role: "worker", model: M, code }); w.s.close(); await room.setLock(ownerKey, true);
+  const w = await join({ role: "worker", model: M, code }); w.s.close(); await room.setLock(ownerKey, await access());
   assert.ok(lines.some((l) => l.includes(`"room":"${record.id}"`)));
   for (const s of [code!, ownerKey]) for (const where of [lines, record, saves]) assert.ok(!JSON.stringify(where).includes(s));
   assert.notEqual(record.codeHash, await sha256(code!), "salted with the room id");
@@ -124,7 +125,7 @@ test("directory: lists rooms with live counts, busiest first, and adds up their 
   let t = 1_000_000; const dir = new Directory([], () => t), a = await make({ locked: false }), b = await make();
   for (const x of [a, b]) dir.put(card(x.record));
   const w = await b.join({ role: "worker", model: M, code: b.code }), c = await b.join({ role: "client", code: b.code });
-  c.say(ask); const job = w.c.last("job"); w.say({ type: "delta", id: job.id, text: "secret" }); w.say({ type: "done", id: job.id }); c.say({ ...ask, model: "x" });
+  c.say(ask); const job = w.c.last("job"); w.say({ type: "delta", id: job.id, box: box("secret") }); w.say({ type: "done", id: job.id }); c.say({ ...ask, model: "x" });
   b.room.hub.sweep(); b.room.hub.sweep();
   for (const r of b.reports) dir.report(b.record.id, r);
   const l = dir.list(); assert.deepEqual(l.map((r) => [r.id, r.locked, r.devices, r.people]), [[b.record.id, true, 1, 1], [a.record.id, false, 0, 0]]);
@@ -147,7 +148,7 @@ test("rooms API: routes, auth header, and bad input", async () => {
   const { room, record, code, ownerKey } = await make(); const none = { ok: false, code: "no_room" } as const, mine = (id: string) => id === record.id;
   const backend: RoomBackend = {
     list: async () => [],
-    create: async (o) => { const r = await newRoom(o); return r ? { ok: true, room: card(r.record), code: r.code, ownerKey: "o" } : { ok: false, code: "bad_model" }; },
+    create: async (o) => { const r = await newRoom(o); return r ? { ok: true, room: card(r.record), ownerKey: "o" } : { ok: false, code: "bad_model" }; },
     info: async (id, k) => (mine(id) ? room.info(k, "1.1.1.1") : none), setLock: async (id, k, l) => (mine(id) ? room.setLock(k, l) : none), remove: async (id, k) => (mine(id) ? room.remove(k) : none),
   };
   const call = async (method: string, pathname: string, secret?: string, body = "", contentType: string | null = "application/json") => {
@@ -156,9 +157,10 @@ test("rooms API: routes, auth header, and bad input", async () => {
   };
   assert.equal(await call("GET", "/api/status"), null);
   assert.deepEqual(await call("GET", "/api/rooms"), { status: 200, body: { rooms: [] } });
-  const made = (await call("POST", "/api/rooms", undefined, JSON.stringify({ name: "x", model: M, locked: true })))!;
-  assert.equal(made.status, 201); assert.equal(made.body.room.locked, true); assert.ok(made.body.code);
-  assert.equal((await call("POST", "/api/rooms", undefined, '{"name":"x"}'))!.body.code, null, "open unless asked");
+  const made = (await call("POST", "/api/rooms", undefined, JSON.stringify({ name: "x", model: M, access: code })))!;
+  assert.equal(made.status, 201); assert.equal(made.body.room.locked, true); assert.ok(!JSON.stringify(made.body).includes(code!));
+  assert.equal((await call("POST", "/api/rooms", undefined, '{"name":"x"}'))!.body.room.locked, false, "open unless asked");
+  for (const o of [{ locked: true }, { access: "ABCD2345" }, { access: 5 }, { access: null }]) assert.equal((await call("POST", "/api/rooms", undefined, JSON.stringify(o)))!.status, 400, "an old page asking for a lock never gets an open room");
   assert.equal((await call("POST", "/api/rooms", undefined, '{"model":"evil"}'))!.status, 400);
   assert.equal((await call("POST", "/api/rooms", undefined, '{"name":"x"}', "text/plain"))!.status, 400);
   for (const b of ["", "null", "nope"]) assert.equal((await call("POST", "/api/rooms", undefined, b))!.status, 400);
@@ -167,8 +169,9 @@ test("rooms API: routes, auth header, and bad input", async () => {
   assert.equal((await call("GET", p, code))!.body.room.name, "Home");
   assert.equal((await call("GET", p))!.body.code, "need_code"); assert.equal((await call("DELETE", p, code))!.status, 403);
   assert.equal((await call("GET", "/api/rooms/zzzzzzzzzzzz", code))!.status, 404); assert.equal((await call("GET", "/api/rooms/../../etc"))!.status, 404);
-  const locked = await call("POST", `${p}/lock`, ownerKey); assert.equal(locked!.status, 200);
-  assert.equal((await call("GET", p, code))!.status, 403); assert.equal((await call("GET", p, locked!.body.code))!.status, 200);
+  const next = await access(); for (const b of ["", "{}", "null", '{"access":"ABCD-2345"}']) assert.equal((await call("POST", `${p}/lock`, ownerKey, b))!.status, 400);
+  assert.equal((await call("POST", `${p}/lock`, ownerKey, JSON.stringify({ access: next })))!.status, 200);
+  assert.equal((await call("GET", p, code))!.status, 403); assert.equal((await call("GET", p, next))!.status, 200);
   assert.equal((await call("POST", `${p}/unlock`, ownerKey))!.status, 200); assert.equal((await call("GET", p))!.status, 200);
   assert.equal((await call("DELETE", p, ownerKey))!.status, 200);
 });

@@ -3,7 +3,7 @@
 See `diagram.svg` for the picture. Related: `RUNBOOK.md` (operations), `THREAT_MODEL.md` (security), `loadtest-results.md` (measured behaviour), `postmortems/`.
 
 ## What it is
-People meet in rooms. Each room runs one open model. Someone who adds their computer loads that model in their browser with WebLLM (WebGPU) and holds a WebSocket to the room's matchmaker. The matchmaker (called the coordinator, or `Hub`, in the code) sends each chat to one helping computer and streams tokens back. Every helping computer runs a full copy of the model, so adding computers adds throughput and availability (replica model, not sharding).
+People meet in rooms. Each room runs one open model. Someone who adds their computer loads that model in their browser with WebLLM (WebGPU) and holds a WebSocket to the room's matchmaker. The matchmaker (called the coordinator, or `Hub`, in the code) picks a helping computer for each chat and passes sealed questions and answers between the two (`SEALED_CHATS.md`). Every helping computer runs a full copy of the model, so adding computers adds throughput and availability (replica model, not sharding).
 
 Running a model on your own uses none of this: it stays in the tab.
 
@@ -19,7 +19,7 @@ Rooms report their counts to the Directory when they change, and every 20 s whil
 
 Three values belong to a room:
 - **id**: in the address (`/#<id>`) and the public list. Not secret; routes the connection (`/ws?room=<id>`).
-- **code** (locked rooms): `ABCD-2345`, about 40 random bits, stored as a SHA-256 hash salted with the id. Sent in `hello`, never in a URL. 10 wrong tries per IP and room in 10 minutes.
+- **code** (locked rooms): `ABCD-2345-WXYZ`, about 59 random bits, made in the owner's browser and never sent. Browsers send an access value worked out from it, in `hello`, and the site stores a SHA-256 hash of that, salted with the id. The code is also part of the key that seals chats. 10 wrong tries per IP and room in 10 minutes.
 - **ownerKey**: 128 random bits, kept in the creator's browser. Locks, unlocks and deletes.
 
 REST API: `GET|POST /api/rooms`, `GET|DELETE /api/rooms/:id`, `POST /api/rooms/:id/lock`, `POST /api/rooms/:id/unlock`.
@@ -32,19 +32,21 @@ REST API: `GET|POST /api/rooms`, `GET|DELETE /api/rooms/:id`, `POST /api/rooms/:
 | `shared/rooms.ts` | Rooms: codes, locking, deletion, expiry, and the `/api/rooms` routes used by both runtimes. |
 | `shared/directory.ts` | The list of rooms and site-wide metrics. |
 | `shared/balancer.ts` | Worker choice: lowest `(inflight + 1) x EWMA time-to-first-token`, skipping stale, saturated and already-failed workers. |
-| `shared/limits.ts` | All limits plus input validation for untrusted chat requests. |
+| `shared/limits.ts` | All limits. Chats themselves are checked by the helping computer (`checkChat` in `web/lib.js`), because the coordinator can't read them. |
 | `shared/metrics.ts`, `shared/log.ts`, `shared/ops.ts` | Counters, latency histograms, rolling error rate, Prometheus text, JSON logger with redaction, ops endpoints. |
 | `server/src/index.ts` | Node server, same Hub: self-hosting (`npm start`), development, CI smoke test and load test. `store.ts` keeps rooms, `lan.ts` finds the LAN address and makes the HTTPS certificate. |
 | `web/*.html`, `web/app.js` | Intro, chat, rooms, settings, status, self-host, capability check and privacy pages. `app.js` holds shared code, `room.js` a room's connections, `human.js` the human check, `share.js` adding this computer. |
+| `web/seal.js` | Seals chats between the asking and the answering browser, and makes room codes. |
 | `scripts/loadtest.ts`, `scripts/smoke.ts` | Load test with simulated computers, CI smoke test. |
 
 ## Protocol (JSON over WebSocket)
-- Helping computer ("worker" in the code): `hello{role:"worker",model,code?,name?}` > `registered`; sends `heartbeat` every 5 s, and `sleeping` when the browser freezes the tab; receives `job{id,messages,maxTokens}` and `cancel{id}`; sends `delta{id,text}`, `done{id,tokensPerSec,truncated?}`, `error{id}`.
-- Chat user: `hello{role:"client",turnstile?,code?}`; `chat{model,messages}` / `cancel`; receives `stats`, `queued{position,retry?}`, `routed`, `delta`, `restart`, `done{truncated?,cancelled?}`, `error{code}`.
+- Helping computer ("worker" in the code): `hello{role:"worker",model,key,code?,name?}` > `registered`; sends `heartbeat` every 5 s, and `sleeping` when the browser freezes the tab; receives `job{id,key,box,maxTokens}` and `cancel{id}`; sends `delta{id,box}`, `done{id,box,tokensPerSec,truncated?}`, `error{id,unopened?}`.
+- Chat user: `hello{role:"client",turnstile?,code?}`; `chat{model}` / `question{to,key,box}` / `cancel`; receives `stats`, `queued{position,retry?}`, `routed{to,key}`, `delta{box}`, `restart`, `done{box,truncated?,cancelled?}`, `error{code}`.
+- `key` is a public key, `box` is sealed text. `code` is the access value, not the room code.
 
 ## Request lifecycle
-1. Validate (schema, caps, model allow-list), rate-limit, reject if no healthy computer is helping or the queue (50) is full.
-2. Queue, then dispatch to the best worker. A first-token timer (30 s) starts.
+1. Validate (schema, model allow-list), rate-limit, reject if no healthy computer is helping or the queue (50) is full.
+2. Queue, then pick the best worker and send its key to the asker (`routed`). The asker seals the question and sends it (10 s to do so). It is passed on at once, and a first-token timer (30 s) starts.
 3. First `delta` cancels that timer and starts the job timer (120 s, or 300 s for DeepSeek); time to first token updates the worker's EWMA.
 4. `done` releases the worker, records latency metrics, dispatches the next queued job.
 

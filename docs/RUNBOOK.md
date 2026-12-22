@@ -75,7 +75,7 @@ Start with `/healthz` and `/api/status`, then pick the row that matches.
 Rate limiter maps are swept every 5 s; queue is capped. Each room has its own. If `clients_connected` is very large, check for connection leaks: `worker_left` and `job_done` logs should keep pace with joins. A restart (deploy) drops every connection.
 
 **F. Trouble with a room**
-1. "That code didn't work": whoever made the room may have got a new code. After 10 wrong tries, wait 10 minutes.
+1. "That code didn't work": whoever made the room may have got a new code. Codes with 8 characters are from before chats were sealed: only browsers that saved one can still use it, so the owner should get a new code. After 10 wrong tries, wait 10 minutes.
 2. "This room doesn't exist any more": deleted, or unused for 7 days. Start a new one. Nothing can be recovered.
 3. No lock or delete buttons: they only appear in the browser that made the room.
 4. Offensive name or abuse: `curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" https://<site>/api/rooms/<id>`. The id is the part after `#` in the room's address.

@@ -3,26 +3,27 @@ import assert from "node:assert/strict";
 import { Room, newRoom } from "./rooms.js";
 import { MODELS, SPLIT_MODELS } from "./models.js";
 import { LEAD_GRACE_MS } from "./split.js";
+import { KEY, box, question, unbox } from "./fake.js";
 
 const { SPLIT_MODELS: ENGINE_MODELS } = await import(new URL("../web/split/models.js", import.meta.url).href);
 const M = SPLIT_MODELS[0].id, CODE = "x".repeat(300), settle = () => new Promise((r) => setTimeout(r, 15));
 const open: Tab[] = []; afterEach(() => { for (const t of open.splice(0)) t.s.close(); }); // hubs keep a timer while anyone is connected
 class Tab {
-  got: any[] = []; closed = ""; s;
-  constructor(hub: Room["hub"], ip: string, hello: object) { this.s = hub.connect({ send: (d) => this.got.push(JSON.parse(d)), close: (_c, r) => { this.closed ||= r ?? "closed"; } }, ip); open.push(this); this.say({ type: "hello", ...hello }); }
-  say(o: object) { this.s.message(JSON.stringify(o)); }
+  got: any[] = []; closed = ""; s; asks = "";
+  constructor(hub: Room["hub"], ip: string, hello: object) { this.s = hub.connect({ send: (d) => { const m = JSON.parse(d); this.got.push(m); if (m.type === "routed") this.say(question(m, this.asks)); }, close: (_c, r) => { this.closed ||= r ?? "closed"; } }, ip); open.push(this); this.say({ type: "hello", key: KEY, ...hello }); }
+  say(o: any) { if (o.type === "chat") this.asks = o.asks; this.s.message(JSON.stringify(o)); }
   all(type: string) { return this.got.filter((m) => m.type === type); }
   last(type: string) { return this.all(type).at(-1); }
 }
 async function make(locked = false) {
-  let t = 1_000_000, ip = 0; const made = (await newRoom({ name: "Big", model: M, locked }))!, room = new Room(made.record, { save() {}, now: () => t });
-  const help = async (tab: string, offerGB: unknown, extra: object = {}) => { const x = new Tab(room.hub, `1.1.1.${++ip}`, { role: "worker", model: M, name: tab, tab, offerGB, code: made.code ?? undefined, ...extra }); await settle(); return x; };
-  const chat = async () => { const x = new Tab(room.hub, `2.2.2.${++ip}`, { role: "client", code: made.code ?? undefined }); await settle(); return x; };
+  let t = 1_000_000, ip = 0; const code = locked ? "AB".repeat(32) : undefined, made = (await newRoom({ name: "Big", model: M, access: code }))!, room = new Room(made.record, { save() {}, now: () => t });
+  const help = async (tab: string, offerGB: unknown, extra: object = {}) => { const x = new Tab(room.hub, `1.1.1.${++ip}`, { role: "worker", model: M, name: tab, tab, offerGB, code, ...extra }); await settle(); return x; };
+  const chat = async () => { const x = new Tab(room.hub, `2.2.2.${++ip}`, { role: "client", code }); await settle(); return x; };
   const wait = async (ms: number, alive: Tab[]) => { for (let left = ms; left > 0; left -= 5_000) { t += Math.min(5_000, left); alive.forEach((x) => x.say({ type: "heartbeat" })); room.hub.sweep(); } await settle(); };
   return { room, made, help, chat, wait };
 }
 const id = (x: Tab) => x.last("group").you, leads = (x: Tab) => x.last("group").lead === id(x), ready = (x: Tab, chats = 2, places: unknown[] = []) => x.say({ type: "group", phase: "ready", chats, layers: 36, places });
-const ask = (q: string) => ({ type: "chat", model: M, messages: [{ role: "user", content: q }] });
+const ask = (q: string) => ({ type: "chat", model: M, asks: q });
 
 test("every split model is one the engine knows, and none can be mistaken for an ordinary one", () => {
   for (const m of SPLIT_MODELS) { assert.ok(m.split); assert.equal(ENGINE_MODELS.find((x: any) => x.id === m.id)?.gb, m.downloadGB); assert.ok(!MODELS.some((x) => x.id === m.id)); }
@@ -48,14 +49,14 @@ test("nobody can ask until the model is loaded, then only the lead answers", asy
   p.say(ask("hi")); assert.equal(p.last("error").code, "no_workers"); ready(b); p.say(ask("hi")); assert.equal(a.last("job"), undefined, "a helper can't claim the group is ready");
   ready(a, 2, [{ id: id(a), state: "layers", from: 0, to: 20 }, { id: id(b), state: "layers", from: 20, to: 36 }, { id: "ghost", state: "layers" }, null]);
   p.say(ask("hi")); const job = a.last("job"); assert.equal(b.last("job"), undefined);
-  a.say({ type: "delta", id: job.id, text: "yo" }); a.say({ type: "done", id: job.id }); assert.equal(p.last("delta").text, "yo"); assert.ok(p.last("done"));
+  a.say({ type: "delta", id: job.id, box: box("yo") }); a.say({ type: "done", id: job.id }); assert.equal(p.last("delta").box, box("yo")); assert.ok(p.last("done"));
   assert.deepEqual(room.hub.devices().map((d: any) => d.place), [{ lead: true, state: "layers", from: 0, to: 20, of: 36 }, { lead: false, state: "layers", from: 20, to: 36, of: 36 }]);
 });
 test("chats stay private and separate, at most as many at once as the group has room for", async () => {
   const { help, chat } = await make(), a = await help("a", 8), b = await help("b", 4), [p, q, r] = [await chat(), await chat(), await chat()]; ready(a, 2);
   p.say(ask("secret-p")); q.say(ask("secret-q")); r.say(ask("secret-r")); const jobs = a.all("job"); assert.equal(jobs.length, 2); assert.notEqual(jobs[0].chat, jobs[1].chat); assert.equal(r.last("queued").position, 1);
-  a.say({ type: "delta", id: jobs[0].id, text: "for-p" }); b.say({ type: "delta", id: jobs[1].id, text: "FAKE" });
-  assert.equal(p.last("delta").text, "for-p"); for (const x of [q, r]) assert.equal(x.last("delta"), undefined); assert.ok(!JSON.stringify([b.got, q.got, r.got]).match(/secret|for-p/));
+  a.say({ type: "delta", id: jobs[0].id, box: box("for-p") }); b.say({ type: "delta", id: jobs[1].id, box: box("FAKE") });
+  assert.equal(p.last("delta").box, box("for-p")); assert.deepEqual(jobs.map((j: any) => unbox(j.box)), ["secret-p", "secret-q"]); for (const x of [q, r]) assert.equal(x.last("delta"), undefined); for (const t of ["secret-p", "secret-q", "secret-r", "for-p"]) assert.ok(!JSON.stringify([b.got, q.got, r.got]).includes(box(t)));
   a.say({ type: "done", id: jobs[0].id }); assert.equal(a.all("job").length, 3, "the next in line gets the free place");
   p.s.close(); assert.deepEqual(a.last("forget"), { type: "forget", chat: jobs[0].chat });
 });

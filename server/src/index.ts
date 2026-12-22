@@ -60,7 +60,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if (!URL.canParse(req.url ?? "/", "http://x")) { res.writeHead(400).end("bad address"); return; }
   const url = new URL(req.url ?? "/", "http://x");
   const json = (o: unknown) => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
-  if (url.pathname === "/api/config") return json({ mode: SELF_HOST ? "self-host" : "hosted", models: MODELS, splitModels: SPLIT_MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars }, addresses: addresses() });
+  if (url.pathname === "/api/config") return json({ mode: SELF_HOST ? "self-host" : "hosted", models: MODELS, splitModels: SPLIT_MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars, maxOutputChars: LIMITS.maxOutputChars }, addresses: addresses() });
   const r = await handleRooms({ method: req.method ?? "GET", pathname: url.pathname, authorization: req.headers.authorization ?? null, contentType: req.headers["content-type"] ?? null, body: () => readBody(req) }, rooms.backend(ipOf(req), process.env.ADMIN_TOKEN))
     ?? handleOps(rooms.directory, url.pathname, req.headers.authorization ?? null, process.env.METRICS_TOKEN);
   if (r) { res.writeHead(r.status, r.headers); res.end(r.body); return; }

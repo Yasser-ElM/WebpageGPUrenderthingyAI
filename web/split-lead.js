@@ -26,9 +26,9 @@ export class RoomChat extends Chat {
 }
 
 export class Lead {
-  /** send(message) reaches the matchmaker. onState() runs when something people can see changes. onFail(text) means this computer can't lead. */
-  constructor({ device, offerGB, speed, modelId, smooth, send, onState, onFail, slow }) {
-    Object.assign(this, { modelId, smooth, send, onState, onFail, slow, me: null, here: new Set(), peers: new Map(), chats: new Map(), jobs: new Map(), waiting: new Set(), phase: "waiting", missing: null, hostShort: false, progress: 0, served: 0, count: 0, stopped: false, quit: new AbortController() });
+  /** send(message) reaches the matchmaker. intro protects the introductions from it (introductions() in seal.js). onState() runs when something people can see changes. onFail(text) means this computer can't lead. */
+  constructor({ device, offerGB, speed, modelId, smooth, send, intro, onState, onFail, slow }) {
+    Object.assign(this, { modelId, smooth, send, intro, onState, onFail, slow, me: null, here: new Set(), peers: new Map(), chats: new Map(), jobs: new Map(), waiting: new Set(), phase: "waiting", missing: null, hostShort: false, progress: 0, served: 0, count: 0, stopped: false, quit: new AbortController() });
     this.group = new Group(device, { offer: offerGB * GB, speed, onChange: (left) => { if (left) this.left(left); this.report(); } });
   }
 
@@ -49,8 +49,8 @@ export class Lead {
     p.busy = true; const n = ++this.count; let link; this.report();
     try {
       const mine = p.invite = await invite(); const reply = new Promise((r) => { p.answer = { n, r }; });
-      this.send({ type: "signal", to: id, n, code: mine.code });
-      link = new Link(await within(mine.accept(await within(reply, 30_000)), 20_000), this.slow);
+      this.send({ type: "signal", to: id, n, code: await this.intro.wrap(mine.code, `invite ${n}`) });
+      link = new Link(await within(mine.accept(await this.intro.unwrap(await within(reply, 30_000), `reply ${n}`)), 20_000), this.slow);
       if (this.stopped) throw new LeftError();
       const ask = link.ask.bind(link); link.ask = (m, ...rest) => ask(m, ...rest).catch((e) => { if (m.do === "load" && !(e instanceof LeftError)) p.broken = true; throw e; });
       p.link = link; p.since = Date.now(); p.helper = await within(this.group.add(link), 15_000); if (this.group.ready) this.share(); else this.build();

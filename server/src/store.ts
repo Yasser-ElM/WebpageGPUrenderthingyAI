@@ -33,10 +33,10 @@ export class RoomStore {
         if (!made) return { ok: false, code: "bad_model" };
         if (this.quota.take(netOf(ip), Date.now())) return { ok: false, code: "rate_limited" };
         this.open(made.record); this.write();
-        return { ok: true, room: card(made.record), code: made.code, ownerKey: made.ownerKey };
+        return { ok: true, room: card(made.record), ownerKey: made.ownerKey };
       },
       info: async (id, code) => this.get(id)?.info(code, ip) ?? none,
-      setLock: async (id, ownerKey, locked) => this.get(id)?.setLock(ownerKey, locked) ?? none,
+      setLock: async (id, ownerKey, access) => this.get(id)?.setLock(ownerKey, access) ?? none,
       remove: async (id, ownerKey) => this.get(id)?.remove(ownerKey, !!adminToken && ownerKey === adminToken) ?? none,
     };
   }

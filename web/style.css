@@ -78,3 +78,4 @@ footer{margin-top:2.5rem;font-size:.88rem;color:var(--mute)}
   .side a{flex:1;flex-direction:column;gap:.1rem;font-size:.75rem;padding:.35rem .2rem}.side .brand,.side .me{display:none}
   main.chat{height:calc(100dvh - 60px);padding:0 .8rem}.dock{padding-bottom:.6rem}
 }
+.safety{font:600 .95em ui-monospace,monospace;letter-spacing:.03em;user-select:all}.msg .sealed{margin:.5rem 0 0}.sealed p{margin:.3rem 0 0}
