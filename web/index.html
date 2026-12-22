@@ -30,6 +30,7 @@ import { $, api, cfg, copy, el, forgetRoom, message, needs, prefs, roomId, saveR
 import { fitHistory, splitThinking } from "/lib.js";
 import * as engine from "/engine.js";
 import { FATAL, connectRoom } from "/room.js";
+import { humanToken } from "/human.js";
 import { createSharer } from "/share.js";
 const LOCAL = { chars: 4000, tokens: 1024 }; // your own device, your own rules: only the model's 4,096-token window limits it
 const HEROES = ["What's on your mind?", "What are we working on?", "Ask away", "Where should we start?", "Let's figure it out"];
@@ -103,7 +104,7 @@ const doneNote = (m) => (m.truncated ? "Stopped at the length limit" : m.cancell
 const ask = () => { const sent = Date.now(), cur = current; net.send({ type: "chat", model: cur.model.id, messages: history });
   setTimeout(() => { if (current === cur && !(net?.heard >= sent)) net?.reset(); }, 6000); }; // no reply at all: treat the connection as dead
 function connect() {
-  net = connectRoom({ id: room.id, hello: () => ({ type: "hello", role: "client", turnstile: token, code: saved()?.code }), onMessage, onChange: () => {
+  net = connectRoom({ id: room.id, before: prove, hello: () => ({ type: "hello", role: "client", turnstile: token, code: saved()?.code }), onMessage, onChange: () => {
     if (net.ready) { if (!current) status(""); return paint(); }
     if (current?.remote) fail("The connection dropped. Try again.");
     status("Reconnecting..."); paint();
@@ -140,14 +141,13 @@ async function enter(code) {
   if (![...$("place").options].some((o) => o.value === room.id)) $("place").options[0].after(el("option", { value: room.id, textContent: `Room: ${room.name}` })); $("place").value = room.id;
   $("codeform").hidden = true; for (const x of [$("bar"), document.querySelector(".dock"), $("thread"), $("hero")]) x.hidden = false;
   sharer ??= createSharer({ room, model: model(), code: () => saved()?.code, onState });
-  setupPanel(); devices(info.devices); join(); paint(); $("q").focus();
+  setupPanel(); devices(info.devices); connect(); paint(); $("q").focus();
 }
-function join() {
-  if (!cfg.turnstileSiteKey || room.locked || token) return connect(); // knowing the code already proves access
-  if (window.onTurnstile) return;
-  window.onTurnstile = () => turnstile.render("#turnstile", { sitekey: cfg.turnstileSiteKey, callback: (t) => { token = t; $("turnstile").hidden = true; connect(); } });
-  document.head.append(el("script", { src: "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstile&render=explicit", async: true }));
-  status("Complete the check below to start.");
+/** People walking into an open room prove they are human, again on every reconnect. Knowing a room code is proof enough. */
+async function prove() {
+  if (!cfg.turnstileSiteKey || room.locked) return;
+  status("Checking that you're human...");
+  try { token = await humanToken($("turnstile"), cfg.turnstileSiteKey); status("Connecting..."); } catch (err) { status(err.message); throw err; }
 }
 
 // ---- adding this computer ----

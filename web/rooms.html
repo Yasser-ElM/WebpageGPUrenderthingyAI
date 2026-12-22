@@ -16,6 +16,7 @@
 </main>
 <script type="module">
 import { $, api, cfg, el, forgetRoom, needs, saveRoom, savedRooms, suggested } from "/app.js";
+import { humanToken } from "/human.js";
 const byId = Object.fromEntries(cfg.models.map((m) => [m.id, m])), plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // ---- the list ----
@@ -42,18 +43,13 @@ const group = (title, list) => [el("p", { className: "group", textContent: title
 $("models").append(...group("Bigger models, for when you combine computers", cfg.models.filter((m) => m.forRooms)), ...group("Lighter models, for laptops and Chromebooks", cfg.models.filter((m) => !m.forRooms)));
 const show = (on) => { $("create").hidden = !on; $("open").hidden = on; if (on) $("name").focus(); };
 $("open").onclick = () => show(true); $("cancel").onclick = () => show(false);
-let token;
 $("create").onsubmit = async (e) => {
   e.preventDefault(); $("err").textContent = ""; $("go").disabled = true;
   const pick = (n) => document.querySelector(`input[name=${n}]:checked`).value;
   try {
-    const r = await api("", { method: "POST", body: { name: $("name").value, model: pick("model"), locked: !!pick("lock"), turnstile: token } });
+    const turnstile = await humanToken($("turnstile"), cfg.turnstileSiteKey);
+    const r = await api("", { method: "POST", body: { name: $("name").value, model: pick("model"), locked: !!pick("lock"), turnstile } });
     saveRoom({ id: r.id, name: r.room.name, code: r.code ?? undefined, ownerKey: r.ownerKey }); location.href = `/${location.search}#${r.id}`;
   } catch (err) { $("err").textContent = err.message; $("go").disabled = false; }
 };
-if (cfg.turnstileSiteKey) {
-  $("go").disabled = true;
-  window.onTurnstile = () => turnstile.render("#turnstile", { sitekey: cfg.turnstileSiteKey, callback: (t) => { token = t; $("go").disabled = false; } });
-  document.head.append(el("script", { src: "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstile&render=explicit", async: true }));
-}
 </script></body></html>
