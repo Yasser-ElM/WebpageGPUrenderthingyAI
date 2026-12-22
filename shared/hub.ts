@@ -1,5 +1,5 @@
 import { HEARTBEAT_TIMEOUT_MS, isHealthy, pickWorker, updateLatency, type WorkerInfo } from "./balancer.js";
-import { LIMITS, SlidingWindow, cleanName, validateChat, type ChatTurn, type Limits } from "./limits.js";
+import { LIMITS, SlidingWindow, cleanName, netOf, validateChat, type ChatTurn, type Limits } from "./limits.js";
 import { MODELS, SYSTEM_PROMPT, type ModelInfo } from "./models.js";
 import { nullLogger, type LogFn } from "./log.js";
 import { Metrics, summarize, toPrometheus } from "./metrics.js";
@@ -24,7 +24,10 @@ export interface HubOptions {
 }
 
 interface Peer {
-  id: string; conn: Conn; ip: string;
+  id: string; conn: Conn;
+  ip: string;  // the key for per-IP limits, see netOf
+  addr: string; // the real address, only for the human check
+  since: number; msgs: number; msgsSince: number;
   role: "new" | "verifying" | "worker" | "client" | "closed";
   worker?: WorkerEntry; client?: ClientEntry;
 }
@@ -67,7 +70,12 @@ export class Hub {
   private now(): number { return (this.opts.now ?? Date.now)(); }
 
   connect(conn: Conn, ip: string): Session {
-    const peer: Peer = { id: crypto.randomUUID().slice(0, 8), conn, ip, role: "new" };
+    const peer: Peer = { id: crypto.randomUUID().slice(0, 8), conn, ip: netOf(ip), addr: ip, role: "new", since: this.now(), msgs: 0, msgsSince: this.now() };
+    let open = 0; for (const p of this.peers) if (p.ip === peer.ip) open++;
+    if (open >= this.lim.maxWorkersPerIp + this.lim.maxClientsPerIp + 10) { // the 10 are for tabs still joining
+      this.send(peer, { type: "error", code: "too_many_clients", message: "Too many connections from your network" }); this.drop(peer, 1008, "too many connections");
+      return { message: () => {}, close: () => {} };
+    }
     this.peers.add(peer);
     this.ensureSweeper();
     return {
@@ -82,6 +90,8 @@ export class Hub {
     for (const w of [...this.workers.values()]) {
       if (now - w.lastSeen > HEARTBEAT_TIMEOUT_MS) { this.log("warn", "worker_heartbeat_timeout", { worker: w.id, silentMs: now - w.lastSeen }); this.rest(w, "silent"); this.metrics.inc("worker_heartbeat_timeouts"); this.drop(w.peer, 1001, "heartbeat timeout"); }
     }
+    // Without this, silent connections pile up for free, and one is enough to keep a room from ever expiring.
+    for (const p of [...this.peers]) if ((p.role === "new" && now - p.since > this.lim.helloTimeoutMs) || (p.role === "verifying" && now - p.since > 3 * this.lim.helloTimeoutMs)) this.drop(p, 1008, "no hello");
     for (const [k, s] of this.sleepers) if (now - s.since > SLEEPER_MS) this.sleepers.delete(k);
     for (const j of [...this.queue]) {
       if (now - j.queuedAt > this.lim.queueTimeoutMs) {
@@ -182,7 +192,10 @@ export class Hub {
   }
 
   private async handle(peer: Peer, raw: string): Promise<void> {
-    if (peer.role === "closed" || peer.role === "verifying") return;
+    if (peer.role === "closed") return;
+    const now = this.now(); if (now - peer.msgsSince > 10_000) { peer.msgsSince = now; peer.msgs = 0; }
+    if (++peer.msgs > (peer.role === "worker" ? this.lim.maxWorkerMsgsPer10s : this.lim.maxMsgsPer10s)) { this.metrics.inc("connections_flooding"); return this.drop(peer, 1008, "too many messages"); }
+    if (peer.role === "verifying") return;
     if (typeof raw !== "string" || raw.length > this.lim.maxFrameChars) return this.drop(peer, 1009, "message too big");
     let m: any;
     try { m = JSON.parse(raw); } catch { return this.drop(peer, 1003, "bad json"); }
@@ -211,12 +224,17 @@ export class Hub {
       this.send(peer, { type: "registered", id: w.id });
       this.broadcastStats(); this.dispatch();
     } else if (m.role === "client") {
-      if (this.count(this.clients, peer.ip) >= this.lim.maxClientsPerIp) { this.send(peer, { type: "error", code: "too_many_clients", message: "Too many chat tabs from your network" }); return this.drop(peer, 1008, "too many clients"); }
+      const full = () => {
+        if (this.count(this.clients, peer.ip) < this.lim.maxClientsPerIp) return false;
+        this.send(peer, { type: "error", code: "too_many_clients", message: "Too many chat tabs from your network" }); this.drop(peer, 1008, "too many clients"); return true;
+      };
+      if (full()) return;
       if (this.opts.verifyHuman) {
         peer.role = "verifying";
-        const ok = await this.opts.verifyHuman(typeof m.turnstile === "string" ? m.turnstile : undefined, peer.ip).catch(() => false);
+        const ok = await this.opts.verifyHuman(typeof m.turnstile === "string" ? m.turnstile : undefined, peer.addr).catch(() => false);
         if ((peer.role as string) === "closed") return;
         if (!ok) { this.send(peer, { type: "error", code: "human_check", message: "Human check failed. Reload the page." }); return this.drop(peer, 1008, "human check"); }
+        if (full()) return; // others may have joined during the check
       }
       const c: ClientEntry = { peer }; peer.role = "client"; peer.client = c; this.clients.add(c);
       this.send(peer, this.stats());
@@ -284,7 +302,7 @@ export class Hub {
     const job = this.jobs.get(m.id);
     if (!job || job.worker !== w) return;
     if (m.type === "delta") {
-      if (typeof m.text !== "string") return;
+      if (typeof m.text !== "string" || !m.text) return; // an empty piece must not count as "started answering"
       const text = m.text.slice(0, this.lim.maxDeltaChars);
       if (!job.gotFirst) {
         const t = this.now(); job.gotFirst = true; job.firstAt = t; updateLatency(w, t - job.dispatchedAt);
@@ -296,6 +314,7 @@ export class Hub {
       this.send(job.client.peer, { type: "delta", text });
       if (job.chars > this.outputLimits(job.model).maxOutputChars) { this.send(w.peer, { type: "cancel", id: job.id }); this.complete(job, { truncated: true }); }
     } else if (m.type === "done") {
+      if (!job.chars) return this.retryOrFail(job, "worker_error", "The device answering sent nothing back. Try again."); // broken or fake: let another device try
       const tps = typeof m.tokensPerSec === "number" && isFinite(m.tokensPerSec) ? Math.max(0, Math.min(1000, m.tokensPerSec)) : undefined;
       this.complete(job, { tokensPerSec: tps, ...(m.truncated === true && { truncated: true }) });
     } else if (m.type === "error") {

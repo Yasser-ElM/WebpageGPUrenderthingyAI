@@ -36,11 +36,11 @@ Environment variables, all optional.
 | `HTTPS_PORT` | `8443` | HTTPS port, `0` turns it off (for use behind your own HTTPS proxy) |
 | `HOST` | HTTP on `127.0.0.1`, HTTPS on all | Address both ports listen on |
 | `LAN_HOST` | detected | Address or name for room addresses and the certificate, comma separated. Required in Docker, which cannot see your real address |
-| `PUBLIC_URL` | none | Address for rooms when you have a domain or proxy |
+| `PUBLIC_URL` | none | Address for rooms when you have a domain or proxy. Required for a domain: the server refuses names it does not know. Addresses like `192.168.1.5`, names like `mypc` or `mypc.local`, and the built-in tunnel work without it |
 | `DATA_DIR` | `./data` | Holds `rooms.json` (room names, models and hashes) and the certificate. Git-ignored |
 | `ADMIN_TOKEN` | none | Lets you delete any room |
 | `METRICS_TOKEN` | none | Password for `/metrics` |
-| `TRUST_PROXY` | off | Set to `1` only behind a proxy that sets `X-Forwarded-For` |
+| `TRUST_PROXY` | off | Set to `1` only behind one proxy that sets `X-Forwarded-For`. The last address in it is used |
 
 `/status`, `/healthz` and `/metrics` work as on the public site.
 
