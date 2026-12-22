@@ -3,20 +3,18 @@
 <h1>Privacy &amp; terms</h1>
 <p><strong>This is a student project. The text below is a plain-language draft, not legal advice. The site owner should review and edit it before launch.</strong></p>
 <h2>How it works</h2>
-<p>Chat prompts are relayed through a coordinator to the browser tab of someone who is sharing their device, where a small AI model runs. The answer is relayed back.</p>
-<h2>Running it by yourself</h2>
-<p>If you choose "This device", the model runs in your own browser. Your prompts and answers are not sent to this site or to anyone else. The model files come from Hugging Face and the WebLLM library from a CDN, and those services see the download.</p>
-<h2>What the person sharing can see</h2>
-<p>Their browser receives your prompt and produces the answer, so they (or someone running a modified page) could read prompts and answers. Do not send personal, confidential or sensitive information.</p>
-<h2>What the coordinator stores</h2>
-<p>Prompts and answers are held in memory only while a request runs, and are not written to disk or logs. Your IP address is used in memory for rate limiting and abuse prevention. Cloudflare, which hosts the site, processes connection data under its own policies. If Turnstile is enabled, Cloudflare checks that you are human.</p>
-<h2>Accounts and credits</h2>
-<p>An account is optional and does not ask for an email address, a password or your real name. The site stores the name you type, the public half of your passkey, a one-way hash of your account code, when the account was made, and your credit totals. A cookie keeps you signed in for up to 90 days. Signing in tells the coordinator which account is asking or sharing while a request runs, and that link is not kept. You can delete the account and everything stored with it in Settings.</p>
-<p>Credits are a thank-you for sharing. They are not money and cannot be bought, sold or exchanged. The rules for earning and spending them may change.</p>
-<h2>Private clusters</h2>
-<p>In a private cluster, prompts only go to devices that joined with the invite link. Anyone who has the link can join, chat and add a device, and the person running a device could read what it answers. The server stores the cluster's name, when it was created and last used, and a one-way hash of its keys. Device names are held in memory while the device is connected. Clusters unused for 30 days are deleted, and the owner can delete one at any time. Your browser remembers the clusters you open until you press Forget.</p>
-<h2>Sharing your device</h2>
-<p>Sharing uses your GPU, power and data. You opt in by pressing Start and can stop at any time. Model files are downloaded from Hugging Face and cached in your browser. Requests are not moderated and may contain offensive content.</p>
+<p>In a room, your chat goes through this site's matchmaker to the browser of someone who added their computer, where the AI model runs. The answer comes back the same way.</p>
+<h2>Running it on your own</h2>
+<p>If you choose "This computer only", the model runs in your own browser. Your chats are not sent to this site or to anyone else. The model files come from Hugging Face and the WebLLM library from a CDN, and those services see the download.</p>
+<h2>What the person helping can see</h2>
+<p>Their browser receives your chat and writes the answer, so they (or someone running a modified page) could read both. Do not send personal, confidential or sensitive information.</p>
+<h2>What this site stores</h2>
+<p>There are no accounts, and the site sets no cookies. Chats are held in memory only while an answer is being written, and are not saved to disk or logs. Your IP address is used in memory to limit abuse. Cloudflare, which hosts the site, processes connection data under its own policies. If Turnstile is turned on, Cloudflare checks that you are human.</p>
+<h2>Rooms</h2>
+<p>A room's name, its model, how many computers and people are in it, and whether it is locked are shown to everyone. People inside can also see the names given to the computers helping. The site stores each room's name, model, when it was made and last used, and one-way hashes of its room code and owner key. Rooms unused for 7 days are deleted, and whoever made a room can delete it at any time.</p>
+<p>Your browser remembers the rooms you joined, including their codes. Clearing this site's data in your browser removes them.</p>
+<h2>Adding your computer</h2>
+<p>This uses your graphics chip, power and data. It only starts when you press the button, and you can stop at any time. Model files are kept in your browser's cache. Chats are not moderated and may contain offensive content.</p>
 <h2>Acceptable use</h2>
 <p>No illegal content, harassment, spam or automated bulk use. Requests are rate limited and abusive clients may be blocked. Answers come from small AI models, are often wrong, and come with no warranty.</p>
 </main><script type="module" src="/app.js"></script></body></html>

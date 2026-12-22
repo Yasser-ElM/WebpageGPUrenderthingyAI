@@ -1,6 +1,20 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GPU Share</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body>
 <main class="chat empty" id="main">
+<header id="bar" hidden><div class="top"><div class="what"><b id="rname"></b><span class="mute small" id="rinfo"></span></div><span class="badge" id="rlock"></span><button id="power" class="primary">Add this computer</button><button id="more" aria-expanded="false" aria-controls="panel">Room info</button></div>
+<div id="sharing" hidden><progress id="shareprog" max="1" hidden></progress><p class="small" id="sharetext" role="status"></p></div>
+<section class="card" id="ask" hidden><h2>Add this computer's power?</h2><p id="askmodel"></p>
+<ul><li>While this tab is open, your computer answers chats for everyone in the room.</li><li>You could read those chats, and nobody checks them for offensive content.</li><li>It uses your graphics chip, battery and data. You can stop at any time.</li></ul>
+<label class="field" for="device">Name of this computer, shown in the room</label><input type="text" id="device" maxlength="40" autocomplete="off">
+<p class="actions"><button class="primary" id="yes">Add my computer</button><button id="no">Not now</button></p></section>
+<section class="card" id="panel" hidden>
+<h2>Computers helping</h2><div class="scroll"><table class="wide" id="devices"></table></div>
+<h2>Bring people in</h2><p class="small" id="howto"></p><div class="row"><input type="text" id="link" readonly aria-label="Room address"><button id="copy">Copy</button></div>
+<p id="codeline" hidden>Room code: <b class="code" id="code"></b> <button id="copycode">Copy</button></p>
+<p class="mute small" id="certnote" hidden>Other computers show a certificate warning the first time, because this server made its own certificate. Choose Advanced, then Proceed. They must be on the same network.</p>
+<div id="owner" hidden><h2>Your room</h2><p class="actions"><button id="lock"></button><button id="unlock">Unlock room</button><button id="del" class="danger">Delete room</button></p>
+<p class="mute small">Changing the lock disconnects everyone for a moment. These buttons only appear in the browser that made the room. Rooms nobody uses for 7 days are deleted.</p></div></section></header>
+<form id="codeform" class="card" hidden><h2 id="codetitle"></h2><p>Type the room code you got from whoever made this room.</p><div class="row"><input type="text" id="codein" placeholder="ABCD-2345" aria-label="Room code" autocomplete="off" spellcheck="false" autocapitalize="characters"><button class="primary">Join</button></div><p class="err small" id="codeerr" role="alert"></p><p class="small"><a href="/rooms">See other rooms</a></p></form>
 <h1 class="hero" id="hero"></h1>
 <div id="thread" aria-live="polite"></div>
 <div class="dock">
@@ -12,58 +26,47 @@
 <p id="note"></p><div id="turnstile"></div>
 </div></main>
 <script type="module">
-import { $, FATAL, blocked, cfg, el, me, openSocket, prefs, room, savedClusters, setPref, showCredits, suggested, tierName } from "/app.js";
+import { $, api, cfg, copy, el, forgetRoom, message, needs, prefs, roomId, saveRoom, savedRooms, setPref, suggested, twoStep } from "/app.js";
 import { fitHistory, splitThinking } from "/lib.js";
 import * as engine from "/engine.js";
-if (!blocked()) {
+import { FATAL, connectRoom } from "/room.js";
+import { createSharer } from "/share.js";
 const LOCAL = { chars: 4000, tokens: 1024 }; // your own device, your own rules: only the model's 4,096-token window limits it
 const HEROES = ["What's on your mind?", "What are we working on?", "Ask away", "Where should we start?", "Let's figure it out"];
 $("hero").textContent = HEROES[Math.floor(Math.random() * HEROES.length)];
-const clusters = savedClusters(), clusterName = room && (clusters.find((c) => c.id === room.id)?.name ?? "This cluster");
+const status = (t) => ($("status").textContent = t);
+const saved = () => savedRooms().find((r) => r.id === roomId);
 
-// ---- where it runs: the community, one of your clusters, or this device alone ----
-const places = [...(cfg.publicNetwork ? [["community", "Community"]] : []), ["device", "This device only"], ...(room && !clusters.some((c) => c.id === room.id) ? [[room.id, clusterName]] : []), ...clusters.map((c) => [c.id, c.name])];
-$("place").append(...places.map(([value, textContent]) => el("option", { value, textContent })));
-let place = room ? room.id : prefs.place === "device" || !cfg.publicNetwork ? "device" : "community";
-$("place").value = place;
-const local = () => place === "device";
+// ---- where it runs: this computer, or the room in the address ----
+let room = null; // {id, name, model, locked} once we are allowed in
+const local = !roomId;
+$("place").append(el("option", { value: "", textContent: "This computer only" }), ...savedRooms().map((r) => el("option", { value: r.id, textContent: `Room: ${r.name}` })), el("option", { value: "browse", textContent: "Browse rooms..." }));
+$("place").value = roomId && saved() ? roomId : "";
+$("place").onchange = () => { const v = $("place").value; if (v === "browse") location.href = "/rooms" + location.search; else if (v) location.hash = v; else location.href = "/" + location.search; };
 
-$("model").append(...cfg.models.map((m) => el("option", { value: m.id })));
-const model = () => cfg.models.find((m) => m.id === $("model").value);
-let online = {}, picked = false, ready = false, ws, token, fatal = false, account = null;
-me.then((m) => { account = m?.account ?? null; });
+for (const [label, list] of [["Everyday", cfg.models.filter((m) => m.tier)], ["Bigger, for strong graphics cards", cfg.models.filter((m) => m.forRooms)]])
+  $("model").append(el("optgroup", { label }, ...list.map((m) => el("option", { value: m.id, textContent: `${m.label} (${m.downloadGB} GB)` }))));
+$("model").value = cfg.models.some((m) => m.id === prefs.model) ? prefs.model : suggested.id;
+$("model").hidden = !local; $("model").onchange = () => { setPref("model", $("model").value); };
+const model = () => cfg.models.find((m) => m.id === (local ? $("model").value : room?.model));
 
+let history = [], current = null, net = null, token, sharer = null;
+const ready = () => local || !!net?.ready;
 function paint() {
-  for (const o of $("model").options) {
-    const m = cfg.models.find((x) => x.id === o.value), n = online[m.id] ?? 0;
-    o.textContent = local() ? `${m.label} (${tierName(m).toLowerCase()}, ${m.downloadGB} GB)` : `${m.label} (${n} online)`;
-  }
-  $("q").maxLength = local() ? LOCAL.chars : cfg.limits.maxPromptChars;
-  const total = Object.values(online).reduce((a, b) => a + b, 0), m = model();
-  if (local()) $("note").replaceChildren("Runs on this device. Your chat never leaves it, and it's free.");
-  else if (ready && !total) {
-    const solo = el("button", { className: "link", type: "button", textContent: "Run it on this device" }); solo.onclick = () => { $("place").value = "device"; $("place").onchange(); };
-    $("note").replaceChildren(room ? "None of this cluster's devices are sharing yet. " : "Nobody is sharing right now. ", solo, " or ", el("a", { href: "/share" + (room?.hash ?? ""), textContent: "share yours" }), ".");
-  } else $("note").textContent = room ? `Runs on ${clusterName}'s devices. Whoever runs them could read your chat.`
-    : `Runs on someone else's device, and they could read it, so leave out anything private.${cfg.credits && m ? ` ${m.credits} credit${m.credits > 1 ? "s" : ""} per answer.` : ""}`;
-  $("send").disabled = !!current || (!local() && !ready); $("send").hidden = !!current; $("stop").hidden = !current;
+  const stats = net?.ready ? net.stats : null, online = stats?.models[0]?.workers ?? 0, people = stats?.people ?? 0;
+  $("q").maxLength = local ? LOCAL.chars : cfg.limits.maxPromptChars;
+  if (local) $("note").textContent = "Runs on this computer. Your chat never leaves it.";
+  else if (net?.ready && !online && sharer?.state.phase === "off") {
+    const add = el("button", { className: "link", type: "button", textContent: "Add this one" }); add.onclick = askToShare;
+    $("note").replaceChildren("No computers are helping in this room yet. ", add, " or ", el("a", { href: "/" + location.search, textContent: "chat on your own" }), ".");
+  } else $("note").textContent = "Don't type anything private: the person whose computer answers could read it.";
+  $("send").disabled = !!current || !ready(); $("send").hidden = !!current; $("stop").hidden = !current;
   $("place").disabled = $("model").disabled = !!current;
   $("new").hidden = !!current || $("main").classList.contains("empty");
-}
-const status = (t) => ($("status").textContent = t);
-let history = [], current = null;
-
-$("place").onchange = () => {
-  const v = $("place").value, c = clusters.find((x) => x.id === v);
-  if (c && c.id !== room?.id) { location.href = `/#${c.id}.${c.key}`; return; }
-  if (v === "community") { setPref("place", v); if (room) { location.href = "/"; return; } }
-  if (v === "device" && !room) setPref("place", v);
-  place = v; status(""); pickModel(); if (!local() && !ws) join(); paint();
-};
-$("model").onchange = () => { picked = true; if (local()) setPref("model", $("model").value); paint(); };
-function pickModel() {
-  if (local()) $("model").value = cfg.models.some((m) => m.id === prefs.model) ? prefs.model : suggested.id;
-  else if (!picked && !online[$("model").value]) $("model").value = cfg.models.find((m) => online[m.id])?.id ?? $("model").value; // one somebody is running
+  if (room) {
+    $("rinfo").textContent = `${model()?.label} · ${online} ${online === 1 ? "computer" : "computers"} helping · ${people} ${people === 1 ? "person" : "people"} here`;
+    const p = sharer?.state.phase ?? "off"; $("power").textContent = p === "off" ? "Add this computer" : "Stop helping"; $("power").className = p === "off" ? "primary" : "";
+  }
 }
 
 // ---- messages ----
@@ -96,38 +99,96 @@ function fail(text) {
 }
 const doneNote = (m) => (m.truncated ? "Stopped at the length limit" : m.cancelled ? "Stopped" : m.tokensPerSec ? `${m.tokensPerSec.toFixed(1)} tokens a second` : "");
 
-// ---- other people's devices ----
+// ---- the room ----
+const ask = () => { const sent = Date.now(), cur = current; net.send({ type: "chat", model: cur.model.id, messages: history });
+  setTimeout(() => { if (current === cur && !(net?.heard >= sent)) net?.reset(); }, 6000); }; // no reply at all: treat the connection as dead
 function connect() {
-  fatal = false; ws = openSocket();
-  ws.onopen = () => ws.send(JSON.stringify({ type: "hello", role: "client", turnstile: token, key: room?.key }));
-  ws.onclose = () => { ready = false; ws = null; online = {}; if (local()) return; if (current) fail("The connection dropped. Try again."); if (!fatal) { status("Reconnecting..."); setTimeout(() => { if (!ws && !local()) connect(); }, 3000); } paint(); };
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.type === "credits") showCredits({ name: account?.name, ...m });
-    else if (m.type === "stats") { if (!ready) status(""); ready = true; online = Object.fromEntries(m.models.map((x) => [x.id, x.workers])); if (!current) pickModel(); paint(); }
-    else if (m.type === "error") { if (FATAL.has(m.code) || m.code === "human_check" || m.code === "too_many_clients") fatal = true; if (!local() || current?.remote) fail(m.message); }
-    else if (!current?.remote) return;
-    else if (m.type === "queued") status(m.retry ? "That device dropped out, trying another..." : "Waiting for a free device...");
-    else if (m.type === "restart") { current.text = ""; show(current); status("That device dropped out, starting again on another..."); }
-    else if (m.type === "routed") status("");
-    else if (m.type === "delta") { current.text += m.text; show(current); }
-    else if (m.type === "done") finish(doneNote(m), m);
-  };
+  net = connectRoom({ id: room.id, hello: () => ({ type: "hello", role: "client", turnstile: token, code: saved()?.code }), onMessage, onChange: () => {
+    if (net.ready) { if (!current) status(""); return paint(); }
+    if (current?.remote) fail("The connection dropped. Try again.");
+    status("Reconnecting..."); paint();
+  } });
+}
+function onMessage(m) {
+  if (m.type === "stats") { net.stats = m; return paint(); }
+  if (m.type === "error" && FATAL.has(m.code)) return shut(m.code, m.message);
+  if (m.type === "error" && m.code === "room_changed") return; // reconnects by itself
+  if (!current?.remote) return;
+  if (m.type === "error") fail(m.message);
+  else if (m.type === "queued") status(m.retry ? "That computer dropped out, trying another..." : "Waiting for a free computer...");
+  else if (m.type === "restart") { current.text = ""; show(current); status("That computer dropped out, starting again on another..."); }
+  else if (m.type === "routed") status("");
+  else if (m.type === "delta") { current.text += m.text; show(current); }
+  else if (m.type === "done") finish(doneNote(m), m);
+}
+/** The matchmaker will not let us in, or not any more. */
+function shut(code, text) {
+  net?.stop(); net = null; clearTimeout(watch); if (current) fail("You were disconnected from the room.");
+  if (code === "no_room") { forgetRoom(roomId); sharer?.stop(); return message("Room not found", text); }
+  if (!["need_code", "wrong_code", "too_many_tries"].includes(code)) { add("err", text); status(""); return paint(); }
+  sharer?.stop(); $("bar").hidden = true; for (const x of ["dock", "thread"]) (document.querySelector("." + x) ?? $(x)).hidden = true; $("hero").hidden = true;
+  $("codetitle").textContent = `${room?.name ?? "This room"} is locked`; $("codeform").hidden = false; $("codeerr").textContent = code === "need_code" ? "" : text; $("codein").focus();
+}
+$("codeform").onsubmit = async (e) => { e.preventDefault(); const code = $("codein").value.replace(/\s/g, "").toUpperCase(); if (code) await enter(code); };
+
+async function enter(code) {
+  let info;
+  try { info = await api("/" + roomId, { secret: code }); }
+  catch (err) { room = err.room ?? room; if (err.code) return shut(err.code, err.message); status("Can't reach the site. Trying again..."); return void setTimeout(() => enter(code), 4000); }
+  room = info.room; saveRoom({ id: room.id, name: room.name, code: room.locked ? code : undefined });
+  document.title = room.name; $("rname").textContent = room.name; $("rlock").textContent = room.locked ? "Locked" : "Open"; $("rlock").className = "badge" + (room.locked ? "" : " ok");
+  if (![...$("place").options].some((o) => o.value === room.id)) $("place").options[0].after(el("option", { value: room.id, textContent: `Room: ${room.name}` })); $("place").value = room.id;
+  $("codeform").hidden = true; for (const x of [$("bar"), document.querySelector(".dock"), $("thread"), $("hero")]) x.hidden = false;
+  sharer ??= createSharer({ room, model: model(), code: () => saved()?.code, onState });
+  setupPanel(); devices(info.devices); join(); paint(); $("q").focus();
 }
 function join() {
-  if (!cfg.turnstileSiteKey || room || token) return connect(); // an invite key already proves access
+  if (!cfg.turnstileSiteKey || room.locked || token) return connect(); // knowing the code already proves access
   if (window.onTurnstile) return;
   window.onTurnstile = () => turnstile.render("#turnstile", { sitekey: cfg.turnstileSiteKey, callback: (t) => { token = t; $("turnstile").hidden = true; connect(); } });
   document.head.append(el("script", { src: "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstile&render=explicit", async: true }));
   status("Complete the check below to start.");
 }
 
-// ---- this device ----
+// ---- adding this computer ----
+function onState(s) { $("sharing").hidden = !s.text; $("sharetext").textContent = s.text + (s.served && s.phase !== "off" ? ` Answers given: ${s.served}.` : ""); $("shareprog").hidden = s.progress === null; $("shareprog").value = s.progress ?? 0; $("sharetext").classList.toggle("warn", s.phase === "asleep" || s.phase === "away"); paint(); }
+function askToShare() {
+  const m = model(), ua = navigator.userAgent; let name; try { name = localStorage.getItem("gpushare.device"); } catch { /* blocked */ }
+  $("device").value ||= name ?? (/CrOS/.test(ua) ? "Chromebook" : /Windows/.test(ua) ? "Windows PC" : /Mac/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux PC" : "Computer");
+  $("askmodel").textContent = `This room runs ${m.label}. ${needs(m)} It stays in your browser's cache, with nothing to install.`;
+  $("panel").hidden = true; $("more").setAttribute("aria-expanded", "false"); $("ask").hidden = false; $("yes").focus();
+}
+$("power").onclick = () => (sharer.state.phase === "off" ? askToShare() : sharer.stop());
+$("no").onclick = () => ($("ask").hidden = true);
+$("yes").onclick = () => { try { localStorage.setItem("gpushare.device", $("device").value); } catch { /* blocked */ } $("ask").hidden = true; sharer.start($("device").value).catch(() => {}); };
+
+// ---- room info ----
+let watch;
+function devices(list) {
+  const row = (cells, tag = "td") => el("tr", {}, ...cells.map((t) => el(tag, { textContent: t })));
+  const STATE = { idle: "Ready", busy: "Answering", asleep: "Paused, tab went to sleep", silent: "Paused, asleep or offline" };
+  $("devices").replaceChildren(...(list.length ? [row(["Name", "State", "Answers", "First word"], "th"), ...list.map((d) => row([d.name, STATE[d.state], d.served, d.latencyMs == null ? "–" : (d.latencyMs / 1000).toFixed(1) + " s"]))] : [row(["None yet. Add this one, or bring people in."])]));
+}
+async function poll() { clearTimeout(watch); if ($("panel").hidden) return; if (!document.hidden) try { devices((await api("/" + roomId, { secret: saved()?.code })).devices); } catch { /* the chat connection reports problems */ } watch = setTimeout(poll, 4000); }
+$("more").onclick = () => { $("ask").hidden = true; $("panel").hidden = !$("panel").hidden; $("more").setAttribute("aria-expanded", String(!$("panel").hidden)); poll(); };
+function setupPanel() {
+  const me = saved(), here = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname), origin = here && cfg.addresses[0] ? cfg.addresses[0] : location.origin;
+  $("link").value = `${origin}/#${room.id}`; $("certnote").hidden = !(cfg.mode === "self-host" && /^https:.*:\d+$/.test(origin));
+  $("howto").textContent = room.locked ? "They can find this room in the list, or open this address. Either way they need the room code." : "They can find this room in the list, or open this address.";
+  $("codeline").hidden = !me?.code; $("code").textContent = (me?.code ?? "").replace(/^(\w{4})(\w{4})$/, "$1-$2");
+  $("owner").hidden = !me?.ownerKey; $("unlock").hidden = !room.locked; $("lock").textContent = room.locked ? "Get a new code" : "Lock with a code";
+}
+$("copy").onclick = () => { $("link").select(); copy($("link").value, $("copy")); }; $("copycode").onclick = () => copy($("code").textContent, $("copycode"));
+const relock = (action) => async () => { const { code } = await api(`/${roomId}/${action}`, { method: "POST", secret: saved().ownerKey }); saveRoom({ id: roomId, code: code ?? undefined }); await sharer?.stop(); location.reload(); };
+twoStep($("lock"), "Disconnect everyone and lock?", relock("lock")); twoStep($("unlock"), "Let anyone in?", relock("unlock"));
+twoStep($("del"), "Delete for everyone?", async () => { await api("/" + roomId, { method: "DELETE", secret: saved().ownerKey }); forgetRoom(roomId); location.href = "/rooms"; });
+
+// ---- on this computer ----
 /** Asks before a big download. Resolves true to go ahead. */
 function askDownload(m) {
   return new Promise((done) => {
     const yes = el("button", { className: "primary", type: "button", textContent: `Load model in this tab (${m.downloadGB} GB, first time only)` }), no = el("button", { type: "button", textContent: "Not now" });
-    const card = el("div", {}, el("p", { textContent: `${m.label} runs right here in your browser, with nothing to install. The tab has to load it over the internet once. After that your browser keeps a copy, so it starts faster. It suits devices with ${m.ramGB} GB of memory or more.`, style: "margin-top:0" }), el("div", { className: "actions" }, yes, no));
+    const card = el("div", {}, el("p", { textContent: `${m.label} runs right here in your browser, with nothing to install. The tab has to load it over the internet once. After that your browser keeps a copy, so it starts faster. ${needs(m).split(". ")[0]}.`, style: "margin-top:0" }), el("div", { className: "actions" }, yes, no));
     current.out.classList.remove("dots"); current.el.append(card); card.scrollIntoView({ block: "end" });
     current.dismiss = (ok) => { card.remove(); done(ok); };
     yes.onclick = () => current.dismiss(true); no.onclick = () => current.dismiss(false);
@@ -146,7 +207,7 @@ async function answerHere(cur) {
     if (cur.stopped) return finish("Stopped", { cancelled: true });
     show(cur);
     const messages = cur.model.thinks ? history : [{ role: "system", content: "You are a helpful assistant. Keep answers clear and in plain text." }, ...history];
-    const r = await engine.generate(cur.model, messages, cur.model.maxOutputTokens ?? LOCAL.tokens, (t) => { cur.text += t; show(cur); }, () => cur.stopped);
+    const r = await engine.generate(cur.model, messages, cur.model.maxOutputTokens ?? LOCAL.tokens, (t) => { cur.text += t; show(cur); }, () => cur.stopped, cur);
     finish(doneNote({ ...r, cancelled: cur.stopped }), { ...r, cancelled: cur.stopped });
   } catch (err) { await engine.unload(); fail(err?.message ?? String(err)); }
 }
@@ -157,22 +218,24 @@ q.oninput = grow;
 q.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing && !e.shiftKey && prefs.enterSends !== false) { e.preventDefault(); $("f").requestSubmit(); } };
 $("f").onsubmit = (e) => {
   e.preventDefault();
-  const text = q.value.trim(); if (!text || current || (!local() && !ready)) return;
-  const max = local() ? LOCAL.chars : cfg.limits.maxPromptChars;
+  const text = q.value.trim(); if (!text || current || !ready()) return;
+  const max = local ? LOCAL.chars : cfg.limits.maxPromptChars;
   if (text.length > max) return status(`Too long: ${text.length} of ${max} characters`);
   history = fitHistory([...history, { role: "user", content: text }], max);
   add("user", text); q.value = ""; grow();
   const el1 = add("bot", ""), out = el("div", { className: "dots" }); el1.append(out);
-  current = { text: "", el: el1, out, model: model(), remote: !local() }; paint(); status("");
-  if (local()) answerHere(current); else ws.send(JSON.stringify({ type: "chat", model: current.model.id, messages: history }));
+  current = { text: "", el: el1, out, model: model(), remote: !local }; paint(); status("");
+  if (local) answerHere(current); else ask();
 };
 $("stop").onclick = () => {
-  if (current?.remote) return ws?.send(JSON.stringify({ type: "cancel" }));
+  if (current?.remote) return net?.send({ type: "cancel" });
   if (current?.dismiss && current.el.querySelector("button")) return current.dismiss(false);
-  current.stopped = true; engine.interrupt(); status("Stopping...");
+  current.stopped = true; engine.interrupt(current); status("Stopping...");
 };
 $("new").onclick = () => { history = []; $("thread").replaceChildren(); $("main").classList.add("empty"); status(""); paint(); q.focus(); };
 
-pickModel(); if (!local()) { status(""); join(); } paint(); q.focus();
-}
+paint();
+if (roomId === "bad") message("Room not found", "This room address is incomplete. Pick a room from the list.");
+else if (roomId) { status("Joining..."); await enter(saved()?.code); }
+else q.focus();
 </script></body></html>

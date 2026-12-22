@@ -1,7 +1,7 @@
-// Runs a model in this tab with WebLLM. Used by the chat page ("This device") and by the share page.
+// Runs a model in this tab with WebLLM. Used for chats on this computer and for sharing with a room.
 const WEBLLM = "https://esm.run/@mlc-ai/web-llm@0.2.89"; // pinned version
 export const mock = new URLSearchParams(location.search).has("mock"); // ?mock=1: try the site without loading a model
-let lib, engine, loaded;
+let lib, engine, loaded, running, turn = Promise.resolve();
 
 export const library = async () => (lib ??= await import(WEBLLM));
 export const isLoaded = (model) => loaded === model.id;
@@ -26,10 +26,18 @@ export async function load(model, onProgress) {
   loaded = model.id;
 }
 export async function unload() { const e = engine; engine = loaded = undefined; try { await e?.unload(); } catch { /* already gone */ } }
-export function interrupt() { engine?.interruptGenerate(); }
+/** Stops the answer that was started with this tag, and no other. */
+export function interrupt(tag) { if (running === tag) engine?.interruptGenerate(); }
 
-/** Streams one answer. Returns {truncated, tokensPerSec}. */
-export async function generate(model, messages, maxTokens, onText, stopped) {
+/** Streams one answer. Returns {truncated, tokensPerSec}. Answers take turns: two matchmakers may each send one. */
+export function generate(model, messages, maxTokens, onText, stopped, tag) {
+  const mine = turn.then(async () => {
+    if (stopped()) return { truncated: false, tokensPerSec: 0 };
+    running = tag; try { return await answer(model, messages, maxTokens, onText, stopped); } finally { running = undefined; }
+  });
+  turn = mine.catch(() => {}); return mine;
+}
+async function answer(model, messages, maxTokens, onText, stopped) {
   const t0 = performance.now(); let n = 0, truncated = false;
   if (mock) {
     for (const w of ((model.thinks ? "<think> mock thinking </think> " : "") + "This is a mock reply").split(" ")) { if (stopped()) break; await new Promise((r) => setTimeout(r, 100)); n++; onText(w + " "); }
