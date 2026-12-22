@@ -1,5 +1,5 @@
 // Checks split rooms in real browser tabs with a real (tiny) model: joining, private chats, leaving and coming back.
-//   node scripts/split-room-check.mjs SmolLM2-135M-Instruct.Q4_1.gguf [share stop leave lead blip plain] [--gpu]
+//   node scripts/split-room-check.mjs SmolLM2-135M-Instruct.Q4_1.gguf [share stop leave lead blip auto plain] [--gpu]
 // Needs Playwright with Chromium, and `npm run dev` running (or SITE=...). The room is told it runs Qwen3 8B, but the
 // tiny model's file is served from disk in place of Hugging Face. Without --gpu, the processor may do the graphics maths.
 import fs from "node:fs";
@@ -13,7 +13,7 @@ const shot = (p, name) => SHOTS && p.screenshot({ path: `${SHOTS}/${name}.png` }
 /** A person with their own browser profile. */
 async function person() {
   const c = await browser.newContext({ deviceScaleFactor: SHOTS ? 2 : 1 });
-  await c.addInitScript(() => { try { localStorage.setItem("gpushare.welcomed", "1"); } catch { /* about:blank */ } const W = WebSocket; window.WebSocket = class extends W { constructor(...a) { super(...a); (window.sockets ??= []).push(this); } }; });
+  await c.addInitScript(() => { Math.random = () => 0; /* always the likeliest word, so a wrong answer means a real fault */ try { localStorage.setItem("gpushare.welcomed", "1"); } catch { /* about:blank */ } const W = WebSocket; window.WebSocket = class extends W { constructor(...a) { super(...a); (window.sockets ??= []).push(this); } }; });
   await c.route("https://huggingface.co/**", (r) => { const [, a, b] = /bytes=(\d+)-(\d+)/.exec(r.request().headers().range).map(Number), n = Math.min(b, size - 1) - a + 1, body = Buffer.alloc(n); fs.readSync(fd, body, 0, n, a); return r.fulfill({ status: 206, body, headers: { "access-control-allow-origin": "*" } }); });
   const p = await c.newPage(); p.on("pageerror", (e) => check(false, `page error: ${e.message}`)); p.on("console", (m) => { if (/Content Security Policy/.test(m.text())) check(false, m.text()); }); return p;
 }
@@ -23,8 +23,9 @@ async function start(p, split, query = "") {
   await p.click("#go"); await p.waitForSelector("#bar:visible"); return { url: p.url(), code: split ? await p.evaluate(() => JSON.parse(localStorage.getItem("gpushare.rooms"))[0].code) : "" };
 }
 async function enter(p, { url, code }) { await p.goto(url); if (code) { await p.fill("#codein", code); await p.click("#codeform button"); } await p.waitForSelector("#bar:visible"); }
+/** Adds a computer. gb = null leaves it to the automatic check. */
 async function offer(p, gb, name) {
-  await p.click("#power"); await p.fill("#device", name); await p.evaluate((gb) => { const s = document.getElementById("offer"); s.add(new Option("test", gb)); s.value = gb; }, String(gb)); if (name === "Gaming PC") await shot(p, "add-this-computer"); await p.click("#yes");
+  await p.click("#power"); await p.fill("#device", name); if (gb) await p.evaluate((gb) => { const s = document.getElementById("offer"); s.add(new Option("test", gb)); s.value = gb; }, String(gb)); await until(p, "spare", /can contribute about [\d.]+ GB/); if (name === "Gaming PC") await shot(p, "add-this-computer"); await p.click("#yes");
 }
 const until = (p, id, re, timeout = 25_000) => p.waitForFunction(([id, re]) => new RegExp(re).test(document.getElementById(id).textContent), [id, re.source], { timeout });
 const say = async (p, t) => { const n = await p.locator(".msg").count(); await p.waitForSelector("#send:enabled"); await p.fill("#q", t); await p.click("#send"); return n; };
@@ -64,6 +65,13 @@ const runs = {
     const { a, b, room } = await group(), c = await person(); await enter(c, room); for (const p of [a, b]) await p.evaluate(() => { window.states = []; new MutationObserver(() => states.push(document.getElementById("sharetext").textContent)).observe(document.getElementById("sharetext"), { childList: true }); sockets.at(-1).close(); });
     await a.waitForFunction(() => /Lost/.test(states.join()) && /Waiting for a chat/.test(states.at(-1))); await until(b, "sharetext", /runs layers/); check(!(await a.evaluate(() => states.join())).includes("Loading"), "a short connection drop doesn't reload the model"); await c.waitForSelector("#send:enabled");
     const r = await reply(c, await say(c, "What is the capital of France?")); check(/Paris/.test(r), "and it still answers"); await b.click("#power"); await until(a, "sharetext", /needs about/); await until(c, "note", /needs about/); check(true, "pressing Stop helping leaves the group"); await close(a, b, c);
+  },
+  async auto() {
+    // Nobody types a number. Then the lead's graphics card claims to be out of memory while loading, and the room recovers.
+    const a = await person(), room = await start(a, true), b = await person(); await enter(b, room); await a.evaluate(() => { const make = GPUDevice.prototype.createBuffer; GPUDevice.prototype.createBuffer = function (d) { if (window.failAt && !--window.failAt) return make.call(this, { ...d, size: 2 ** 45 }); return make.call(this, d); }; });
+    await a.click("#power"); await until(a, "spare", /can contribute about [\d.]+ GB/); await a.evaluate(() => { window.failAt = 30; }); await a.click("#yes"); await until(a, "sharetext", /Waiting for a chat/); check(await a.evaluate(() => window.failAt === 0), "the lead ran out of memory once, and loaded anyway with a smaller part");
+    await offer(b, null, "Second"); await until(b, "sharetext", /spare/); check(true, "a second computer joins with its own estimate"); const story = async (p) => { const n = await say(p, LONG); await p.waitForFunction((n) => document.querySelectorAll(".msg")[n + 1]?.textContent.length > 150, n, { timeout: 45_000 }); await p.click("#stop"); return (await reply(p, n)).slice(0, 150); }, one = await story(b);
+    await a.context().close(); await until(b, "sharetext", /Waiting for a chat/, 40_000); await b.click("#new"); const two = await story(b); check(one === two, `the same answer as a computer that never ran out of memory: ${JSON.stringify(one === two ? one : [one, two])}`); await close(b);
   },
   async plain() {
     const a = await person(), room = await start(a, false, "?mock=1"), b = await person(); await enter(b, room); await a.click("#power"); check(await a.isHidden("#splitask"), "ordinary rooms look the same"); await a.click("#yes"); await until(a, "sharetext", /Waiting for a chat/);

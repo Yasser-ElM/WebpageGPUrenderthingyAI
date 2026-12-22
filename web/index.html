@@ -3,11 +3,11 @@
 <main class="chat empty" id="main">
 <header id="bar" hidden><div class="top"><div class="what"><b id="rname"></b><span class="mute small" id="rinfo"></span></div><span class="badge" id="rlock"></span><button id="power" class="primary">Add this computer</button><button id="more" aria-expanded="false" aria-controls="panel">Room info</button></div>
 <div id="sharing" hidden><progress id="shareprog" max="1" hidden></progress><p class="small" id="sharetext" role="status"></p></div>
-<section class="card" id="ask" hidden><h2>Add this computer's power?</h2><p id="askmodel"></p>
+<section class="card" id="ask" hidden><h2>Add this computer's power?</h2><p id="askmodel"></p><p id="spare" role="status" hidden></p>
 <ul id="asklist"><li>While this tab is open, your computer answers chats for everyone in the room.</li><li>You could read those chats, and nobody checks them for offensive content.</li><li>It uses your graphics chip, battery and data. You can stop at any time.</li></ul>
 <label class="field" for="device">Name of this computer, shown in the room</label><input type="text" id="device" maxlength="40" autocomplete="off">
-<div id="splitask" hidden><label class="field" for="offer">Graphics memory to offer</label><select id="offer"></select><p class="mute small">Browsers can't see how much your graphics card has. In Windows, look in Task Manager under Performance, GPU, and offer less than the total.</p>
-<label class="check"><input type="checkbox" id="smooth" checked><span>Keep this computer smooth. Turn off for faster answers, but everything else may lag.</span></label></div>
+<div id="splitask" hidden><label class="check"><input type="checkbox" id="smooth" checked><span>Keep this computer smooth. Turn off for faster answers, but everything else may lag.</span></label>
+<details class="small"><summary>Advanced</summary><label class="field" for="offer">Graphics memory to use</label><select id="offer"><option value="">Automatic</option></select><p class="mute">Only change this if you know how much your graphics card has free. Too much can make this computer lag or the model fail to load.</p></details></div>
 <p class="actions"><button class="primary" id="yes">Add my computer</button><button id="no">Not now</button></p></section>
 <section class="card" id="panel" hidden>
 <h2>Computers helping</h2><div class="scroll"><table class="wide" id="devices"></table></div>
@@ -171,14 +171,22 @@ function askToShare() {
   if (room.split) {
     $("askmodel").textContent = `This room splits ${m.label} across its computers. Yours loads only its part, which stays in your browser's cache, with nothing to install.`;
     $("asklist").replaceChildren(...["Keep this tab open. If you leave, everyone's answers pause until the others can cover your part.", "One computer leads: it reads everyone's chats, and it could be yours. The others only pass numbers along, though someone skilled could work out parts of a chat from those.", "The computers connect to each other directly, so the other people helping can see your internet address.", "It uses your graphics chip, battery and data. You can stop at any time."].map((textContent) => el("li", { textContent })));
-    if (!$("offer").options.length) { const last = Number(prefs.offerGB) || 4; $("offer").append(...[1, 2, 3, 4, 6, 8, 12, 16, 24].map((n) => el("option", { value: n, textContent: `${n} GB`, selected: n === last }))); }
-    $("splitask").hidden = false;
+    if ($("offer").options.length === 1) $("offer").append(...[1, 2, 3, 4, 6, 8, 12, 16, 24].map((n) => el("option", { value: n, textContent: `${n} GB` })));
+    $("splitask").hidden = $("spare").hidden = false; check(m);
   }
   $("panel").hidden = true; $("more").setAttribute("aria-expanded", "false"); $("ask").hidden = false; $("yes").focus();
 }
+/** Finds out what this computer can take on, each time someone is about to add it: other apps may be using the graphics card. */
+let spare = null, checking = null;
+function check(m) {
+  if (checking) return; spare = null; $("yes").disabled = true; $("spare").textContent = "Checking how much this computer can take on. This takes a few seconds...";
+  checking = import("/split/measure.js").then(({ measure }) => measure({ most: m.vramMB * 1.1 * 2 ** 20 })).then((r) => {
+    spare = r; $("yes").disabled = false; $("spare").replaceChildren("This computer can contribute ", el("b", { textContent: `about ${r.gb} GB` }), " of graphics memory. That's an estimate. It gets a part of the model that suits its memory and speed.");
+  }, (err) => { $("spare").textContent = err.message; }).finally(() => { checking = null; });
+}
 $("power").onclick = () => (sharer.state.phase === "off" ? askToShare() : sharer.stop());
 $("no").onclick = () => ($("ask").hidden = true);
-$("yes").onclick = () => { try { localStorage.setItem("gpushare.device", $("device").value); } catch { /* blocked */ } $("ask").hidden = true; if (room.split) setPref("offerGB", Number($("offer").value)); sharer.start($("device").value, room.split && { offerGB: Number($("offer").value), smooth: () => $("smooth").checked }).catch(() => {}); };
+$("yes").onclick = () => { try { localStorage.setItem("gpushare.device", $("device").value); } catch { /* blocked */ } $("ask").hidden = true; sharer.start($("device").value, room.split && { gb: Number($("offer").value) || spare.gb, speed: spare.speed, smooth: () => $("smooth").checked }).catch(() => {}); };
 
 // ---- room info ----
 let watch;
@@ -187,7 +195,7 @@ function devices(list) {
   const STATE = { idle: "Ready", busy: "Answering", asleep: "Paused, tab went to sleep", silent: "Paused, asleep or offline" };
   if (room.split) {
     const part = ({ state, place: p }) => (state === "asleep" || state === "silent" ? STATE[state] : p?.state === "layers" ? `Layers ${p.from + 1} to ${p.to} of ${p.of}` : { spare: "Spare, holds nothing yet", unreachable: "Can't connect to the lead" }[p?.state] ?? (p?.lead ? "Starting" : "Connecting"));
-    return $("devices").replaceChildren(...(list.length ? [row(["Name", "Job", "Offers", "Part of the model"], "th"), ...list.map((d) => row([d.name, d.place ? (d.place.lead ? "Lead" : "Helper") : "–", d.offerGB ? `${d.offerGB} GB` : "–", part(d)]))] : [row(["None yet. Add this one, or bring people in."])]));
+    return $("devices").replaceChildren(...(list.length ? [row(["Name", "Job", "Can hold", "Part of the model"], "th"), ...list.map((d) => row([d.name, d.place ? (d.place.lead ? "Lead" : "Helper") : "–", d.offerGB ? `About ${d.offerGB} GB` : "–", part(d)]))] : [row(["None yet. Add this one, or bring people in."])]));
   }
   $("devices").replaceChildren(...(list.length ? [row(["Name", "State", "Answers", "First word"], "th"), ...list.map((d) => row([d.name, STATE[d.state], d.served, d.latencyMs == null ? "–" : (d.latencyMs / 1000).toFixed(1) + " s"]))] : [row(["None yet. Add this one, or bring people in."])]));
 }

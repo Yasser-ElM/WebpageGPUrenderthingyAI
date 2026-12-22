@@ -228,7 +228,7 @@ export class Stage {
       if (this.host) this.buildHead(got);
     } finally {
       const bad = await this.device.popErrorScope(), oom = await this.device.popErrorScope();
-      if (oom) throw new Error("This graphics card ran out of memory. Offer less, or add another computer.");
+      if (oom) throw Object.assign(new Error("A graphics card ran out of memory, so that computer will get a smaller part. Try again."), { oom: true });
       if (bad) throw new Error("The graphics card refused the model: " + bad.message);
     }
     return this;
@@ -348,6 +348,12 @@ export class Stage {
   }
 
   destroy() { this.buffers.forEach((b) => b.destroy()); this.buffers = []; this.layers = []; this.words = null; }
+}
+
+/** GB of weights a second, timed with the engine's own maths on made-up weights about as big as one from a big model. */
+export async function speedTest(device) {
+  const cols = 4096, rows = 8192, s = new Stage(device, { cfg: { dim: cols, ffn: rows, heads: 1, kvHeads: 1, headDim: 32, ropeBase: 10000 } }, { from: 0, to: 0, ctx: 32 });
+  try { const bytes = gpuBytes({ cols, rows, type: 2 }); await s.tune({ fmt: "q4", rows, cols, bytes, buf: s.buffer(bytes, GPUBufferUsage.STORAGE) }); return s.speeds[s.math]; } finally { s.destroy(); }
 }
 
 function dispatch(e, ops, T, P) {

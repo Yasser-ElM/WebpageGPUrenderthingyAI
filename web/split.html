@@ -4,17 +4,19 @@
 <h1>Split one model <span class="badge">Experiment</span></h1>
 <p class="mute">Each computer holds some of the model's layers, so a group can run a model too big for any one of them. More computers means a bigger model, not a faster one.</p>
 <p id="problem" class="err" role="alert"></p>
+<p id="checking" role="status">Checking how much this computer can take on. This takes a few seconds...</p>
 
 <section id="host" hidden>
   <div class="card">
     <label class="field" for="model">Model</label><select id="model"></select>
-    <label class="field" for="offer">Graphics memory this computer offers</label><select id="offer"></select>
+    <p id="spare"></p>
     <label class="check"><input type="checkbox" id="smooth" checked><span>Keep this computer smooth. Turn off for faster answers, but everything else may lag.</span></label>
+    <details class="small"><summary>Advanced</summary><label class="field" for="offer">Graphics memory to use</label><select id="offer"></select><p class="mute">Only change this if you know how much your graphics card has free. Too much can make this computer lag or the model fail to load.</p></details>
     <p id="fit" class="mute small"></p>
     <h2>Computers in the group</h2>
     <div class="scroll"><table id="members" class="wide"></table></div>
     <div class="actions" style="margin-top:1rem"><button id="load" class="primary">Load the model</button><button id="add">Invite another computer</button><button id="tab">Open a test helper here</button></div>
-    <p class="mute small">The test helper is a second tab on this same computer, only for trying out splitting. It adds no power, so to run a model on one computer, offer more memory instead.</p>
+    <p class="mute small">The test helper is a second tab on this same computer, only for trying out splitting. It adds no power.</p>
     <p id="state" class="mute small" role="status"></p>
   </div>
   <div id="inviting" class="card" hidden>
@@ -30,8 +32,9 @@
   <div class="card">
     <h2>Help run a model</h2>
     <p>This computer will download some of the model's layers and run them for the person who invited you. Keep this tab open.</p>
-    <label class="field" for="lend">Graphics memory to offer</label><select id="lend"></select>
+    <p id="hspare"></p>
     <label class="check"><input type="checkbox" id="hsmooth" checked><span>Keep this computer smooth. Turn off for faster answers, but everything else may lag.</span></label>
+    <details class="small"><summary>Advanced</summary><label class="field" for="lend">Graphics memory to use</label><select id="lend"></select><p class="mute">Only change this if you know how much your graphics card has free. Too much can make this computer lag or the model fail to load.</p></details>
     <div id="need" hidden><label class="field" for="invite">Invite link or code</label><textarea id="invite"></textarea></div>
     <div class="actions" style="margin-top:1rem"><button id="join" class="primary">Join</button><button id="leave" hidden>Leave</button></div>
     <div id="replying" hidden><h2>Send this reply code back</h2><textarea id="reply" readonly></textarea><div class="actions"><button id="copyreply">Copy code</button></div></div>

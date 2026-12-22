@@ -7,7 +7,7 @@ The engine behind split rooms. `/split` is its own test page, not linked from th
 2. It sends the half-finished numbers to the next **helper** over WebRTC, which runs its layers and passes them straight to the helper after it.
 3. The last helper sends one word's numbers back. The Host scores every word and picks the next one. Repeat for each word.
 
-Each computer reads the model's header, then downloads only its own layers with HTTP range requests, and keeps them in the browser's cache. Layers are shared out in proportion to the memory each computer offers. A helper refuses more than it offered, and only loads models listed in `web/split/models.js`.
+Each computer reads the model's header, then downloads only its own layers with HTTP range requests, and keeps them in the browser's cache. How many layers each computer gets depends on its memory and speed, see "Who gets how much" below. A helper refuses more than it can hold, and only loads models listed in `web/split/models.js`.
 
 If a computer leaves, the answer pauses and the text so far is kept. The layers are shared out again if the rest have room, otherwise the Host waits for someone to join. The group then re-reads the chat and carries on from the same word.
 
@@ -21,12 +21,21 @@ If a computer leaves, the answer pauses and the text so far is kept. The layers 
 
 **Less waiting on the connection.** Numbers travel as 16-bit floats. Helpers connect to each other with codes carried by the Host, and if that fails or breaks, words go through the Host. While a prompt is read, the Host starts the next batch without waiting for the last.
 
+**Who gets how much.** Nobody is asked how much memory they have. `measure.js` finds out in a few seconds:
+1. **Speed:** it times the engine's own maths on made-up weights.
+2. **Memory:** browsers don't say how much graphics memory there is. So it fills some, reads it all back, and grows by a quarter each time. It stops when the card reports an error, when reading gets twice as slow (the rest spilled into ordinary memory), or after about 6 seconds. Then it gives everything back.
+3. **Shared memory:** a graphics chip without its own memory uses the computer's. There it stops at half of `navigator.deviceMemory`, or of 4 GB if the browser doesn't tell. That number is rounded and capped, so computers with a lot of memory are underestimated. It counts as having its own memory if it is made by NVIDIA, or isn't Apple's and reads faster than 150 GB/s.
+4. **Margin:** only 75% of what worked is used, and never more than 24 GB.
+
+`plan.js` then gives each layer to whoever would finish it first, up to what each can hold. So a computer twice as fast gets about twice the layers if they fit. If one still runs out of memory while loading, it tries again with 70% of the amount. "Advanced" has a manual setting. The estimate is a guess, not a measurement of the card's real size.
+
 | File in `web/split/` | Role |
 |---|---|
 | `gguf.js` | Reads GGUF model files in pieces |
 | `quant.js` | Converts Q4_0, Q4_1, Q4_K, Q8_0, Q6_K and plain weights to the two formats the GPU code uses |
 | `gpu.js` | The engine: WGSL programs, and `Stage`, one computer's group of layers |
 | `tokenizer.js` | Text to word pieces and back |
+| `measure.js` | Tests how much this computer can hold, and how fast it is |
 | `plan.js` | Who holds which layers |
 | `link.js` | WebRTC connection, invite codes, message format |
 | `group.js` | Host and helper logic, recovery |
@@ -38,7 +47,7 @@ Supported models: Llama-type with ordinary positions (SmolLM2), Qwen2 and Qwen3,
 ## In rooms
 Whoever starts a room picks "Each runs a full copy" (the default) or "Split one big model". Chats in a split room take the same path as in any other room, through the matchmaker and its limits. Only the answering side is different.
 
-- **One computer leads.** The matchmaker picks the one offering the most memory. It holds the first layers, reads every chat and writes the answers. The other computers are helpers.
+- **One computer leads.** The matchmaker picks the one that can hold the most. It holds the first layers, reads every chat and writes the answers. The other computers are helpers.
 - **Nobody copies codes.** The matchmaker passes the invite and reply codes between the lead and each helper. After that, the numbers go directly between the computers.
 - **Every chat is separate.** Each question arrives with that person's own conversation, and the model reads only that. Up to four are answered at once, or fewer when memory is tight.
 - **A helper leaves:** answers pause and everyone sees how much memory is missing. When there is enough again, they carry on from the same word.
@@ -51,7 +60,7 @@ Whoever starts a room picks "Each runs a full copy" (the default) or "Split one 
 | `web/split-room.js` | This computer's side of the "Add this computer" button |
 | `web/split-lead.js` | The lead: brings in helpers, loads the model, runs the chats |
 
-Check it: `npm run dev`, then `node scripts/split-room-check.mjs <SmolLM2-135M-Instruct.Q4_1.gguf>`. It uses separate browser profiles on one machine, so two real computers and the real Qwen3 models have **not** been tried in a room yet.
+Check it: `npm run dev`, then `node scripts/split-room-check.mjs <SmolLM2-135M-Instruct.Q4_1.gguf>`. It uses separate browser profiles on one machine, always picks the likeliest word so results repeat, and has the memory estimate overridden in most runs. Two real computers and the real Qwen3 models have **not** been tried in a room yet.
 
 ## Try it
 - **One computer:** open `/split`, press "Load the model". "Open a test helper here" adds a second tab, only to try out splitting: it adds no power.

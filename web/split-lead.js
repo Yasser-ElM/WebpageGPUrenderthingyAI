@@ -27,9 +27,9 @@ export class RoomChat extends Chat {
 
 export class Lead {
   /** send(message) reaches the matchmaker. onState() runs when something people can see changes. onFail(text) means this computer can't lead. */
-  constructor({ device, offerGB, modelId, smooth, send, onState, onFail, slow }) {
+  constructor({ device, offerGB, speed, modelId, smooth, send, onState, onFail, slow }) {
     Object.assign(this, { modelId, smooth, send, onState, onFail, slow, me: null, here: new Set(), peers: new Map(), chats: new Map(), jobs: new Map(), waiting: new Set(), phase: "waiting", missing: null, hostShort: false, progress: 0, served: 0, count: 0, stopped: false });
-    this.group = new Group(device, { offer: offerGB * GB, onChange: (left) => { if (left) this.left(left); this.report(); } });
+    this.group = new Group(device, { offer: offerGB * GB, speed, onChange: (left) => { if (left) this.left(left); this.report(); } });
   }
 
   // ---- who is in the group ----

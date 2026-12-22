@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 const load = (f: string) => import(new URL(`../../web/split/${f}.js`, import.meta.url).href);
-const { planSplit } = await load("plan"), { fromHalf, toHalf, toGpu, readRow, gpuFormat } = await load("quant"), { Link, LeftError } = await load("link"), { Tokenizer } = await load("tokenizer"), { Group } = await load("group");
+const { planSplit } = await load("plan"), { fromHalf, toHalf, toGpu, readRow, gpuFormat } = await load("quant"), { Link, LeftError } = await load("link"), { Tokenizer } = await load("tokenizer"), { Group } = await load("group"), { ceiling, probe } = await load("measure");
 
 test("shares out every layer once, in order, by how much memory each computer offers", () => {
   const layers = new Array(30).fill(10);
@@ -13,6 +13,27 @@ test("shares out every layer once, in order, by how much memory each computer of
     if (!Array.isArray(p)) { assert.ok(room.reduce((a, b) => a + b, 0) < 30); continue; }
     let at = 0; p.forEach((x: { from: number; to: number }, j: number) => { assert.equal(x.from, at); assert.ok(x.to >= x.from && x.to - x.from <= room[j]); at = x.to; }); assert.equal(at, 30);
   }
+});
+test("faster computers get more layers, but never more than they can hold", () => {
+  const layers = new Array(30).fill(10), n = (rooms: number[], speeds: any[], more = {}) => planSplit(layers, rooms, { speeds, ...more }).map((p: any) => p.to - p.from);
+  assert.deepEqual(n([1000, 1000], [20, 10]), [20, 10]); assert.deepEqual(n([100, 1000], [90, 10]), [10, 20], "the fast one is full");
+  assert.deepEqual(n([1000, 1000], [10, 10], { hostExtra: 100 }), [10, 20], "picking the words counts as work"); assert.deepEqual(n([100, 200], [90, undefined]), [10, 20], "a speed is missing, so memory decides");
+  assert.deepEqual(n([1000, 1000, 1000], [100, 100, 0.1]), [15, 15, 0]);
+});
+// A pretend graphics card: `fits` chunks of its own memory, then `spill` more in slow memory, then errors.
+function card(fits: number, spill = 0, { rate = 200, dies = false, hiccup = -1 } = {}) {
+  let held = 0, reads = 0; const c = { chunk: 2 ** 28, lost: false, peak: 0, get held() { return held; }, async take(n: number) { if (held + n > fits + spill) { if (dies) c.lost = true; return false; } held += n; c.peak = Math.max(c.peak, held); return true; }, drop(n = held) { held -= n; },
+    async read() { const slow = Math.max(0, held - fits); return ((held - slow) * c.chunk) / rate / 1e6 + (slow * c.chunk) / 1e7 + (reads++ === hiccup ? 500 : 0); } }; return c;
+}
+test("finds how much graphics memory really fits, and gives it all back", async () => {
+  const GB = 2 ** 30, find = async (c: any, max = 64 * GB) => { const r = await probe(c, () => max); assert.equal(c.held, 0, "nothing is kept"); return r / GB; };
+  assert.equal(await find(card(28)), 7, "stops at an error"); assert.equal(await find(card(28, 100)), 7, "stops when it spills into slow memory"); assert.equal(await find(card(3)), 0.75); assert.equal(await find(card(0)), 0);
+  assert.equal(await find(card(28, 0, { hiccup: 4 })), 7, "one slow reading isn't the limit"); const big = card(400); assert.equal(await find(big, 5 * GB), 5); assert.equal(big.peak, 20, "never goes past the ceiling");
+  assert.ok((await find(card(28, 0, { dies: true }))) <= 3.5, "stays well away if the driver gave up");
+});
+test("a graphics chip that shares the computer's memory leaves half of it alone", () => {
+  const GB = 2 ** 30; assert.equal(ceiling({ vendor: "intel", ramGB: 8 }, 40), 4 * GB); assert.equal(ceiling({ vendor: "apple", ramGB: 8 }, 400), 4 * GB); assert.equal(ceiling({}, 40), 2 * GB, "unknown means careful");
+  assert.equal(ceiling({ vendor: "nvidia", ramGB: 8 }, 100), 32 * GB); assert.equal(ceiling({ vendor: "amd", ramGB: 8, most: 6 * GB }, 300), 8 * GB);
 });
 test("says how much memory is missing", () => {
   assert.deepEqual(planSplit(new Array(10).fill(10), [50, 20]), { missing: 30 });

@@ -31,7 +31,7 @@ const same = (t) => check(!!t && t === results.alone, `same answer as the model 
 
 const runs = {
   async alone(c) { const h = await host(c); await load(h); await ask(h); results.alone = await answer(h); check(results.alone.length > 40, JSON.stringify(results.alone)); },
-  async two(c) { const h = await host(c), p = await helperTab(h); await load(h); const mb = (p) => (sent.get(p) / 1e6).toFixed(0); check(sent.get(p) < size * 0.55, `the helper downloaded ${mb(p)} MB and the Host ${mb(h)} MB of a ${(size / 1e6).toFixed(0)} MB model`); await ask(h); same(await answer(h)); },
+  async two(c) { const h = await host(c), p = await helperTab(h); await load(h); const mb = (p) => (sent.get(p) / 1e6).toFixed(0); check(sent.get(p) < size * 0.8, `the helper downloaded ${mb(p)} MB and the Host ${mb(h)} MB of a ${(size / 1e6).toFixed(0)} MB model`); await ask(h); same(await answer(h)); },
   async slow(c) { const h = await host(c, "&delay=20&mbps=20"); await helperTab(h); const p = await helperTab(h); await load(h); await h.waitForFunction(() => /straight/.test(document.getElementById("state").textContent)); await ask(h); same(await answer(h)); await p.close(); },
   async detour(c) {
     // The direct connection between two helpers breaks mid-answer. Words then go through the Host.
