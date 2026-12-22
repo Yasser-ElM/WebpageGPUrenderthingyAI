@@ -1,5 +1,5 @@
 /**
- * Shares out a model's layers, using as few computers as it can. Layers stay in order: the Host's first, then each helper's.
+ * Shares out a model's layers by how powerful each computer is, and never more than it can hold. The Host's come first, then each helper's.
  * rooms[0] is the Host. Sizes in bytes, speeds in GB of weights a second.
  * @returns {{from:number,to:number}[] | {missing:number}} missing = how many more bytes the group needs
  */
@@ -10,10 +10,10 @@ export function planSplit(layers, rooms, { hostExtra = 0, working = 0, speeds = 
   // The Host keeps the word list and word picker whatever happens.
   if (rooms[0] < working + hostExtra) return { missing: working + hostExtra - rooms[0], host: true };
   if (fits < total) return { missing: (total - fits) * biggest };
-  // Every extra computer slows each word down, so one that can hold everything does. The Host if it can, or else the fastest.
-  // Otherwise the fastest is filled up first, and the next only takes what is left. Without everyone's speed, the biggest goes first.
-  const timed = rooms.every((_, i) => speeds[i] > 0), rank = timed ? speeds : most, order = most.map((_, i) => i).sort((a, b) => rank[b] - rank[a]);
-  const alone = most[0] >= total ? 0 : order.find((i) => most[i] >= total), share = most.map(() => 0); let left = total;
-  for (const i of alone === undefined ? order : [alone]) { share[i] = Math.min(most[i], left); left -= share[i]; }
+  // Without everyone's speed, how much each can hold decides.
+  const timed = rooms.every((_, i) => speeds[i] > 0), power = timed ? speeds : most, share = most.map(() => 0);
+  const after = (i) => (share[i] + 1 + (timed && !i ? hostExtra / biggest : 0)) / power[i]; // the Host also picks the words
+  // Each layer goes to whoever would be done with it first, so twice as fast means about twice the layers.
+  for (let left = total; left; left--) { let to = -1; for (let i = 0; i < most.length; i++) if (share[i] < most[i] && (to < 0 || after(i) < after(to))) to = i; share[to]++; }
   let at = 0; return share.map((n) => ({ from: at, to: (at += n) }));
 }

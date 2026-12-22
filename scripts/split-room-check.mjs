@@ -1,5 +1,5 @@
 // Checks split rooms in real browser tabs with a real (tiny) model: joining, private chats, leaving and coming back.
-//   node scripts/split-room-check.mjs SmolLM2-135M-Instruct.Q4_1.gguf [share stop leave lead blip auto plain] [--gpu]
+//   node scripts/split-room-check.mjs SmolLM2-135M-Instruct.Q4_1.gguf [share stop leave lead blip auto join plain] [--gpu]
 // Needs Playwright with Chromium, and `npm run dev` running (or SITE=...). The room is told it runs Qwen3 8B, but the
 // tiny model's file is served from disk in place of Hugging Face. Without --gpu, the processor may do the graphics maths.
 import fs from "node:fs";
@@ -70,8 +70,21 @@ const runs = {
     // Nobody types a number. Then the lead's graphics card claims to be out of memory while loading, and the room recovers.
     const a = await person(), room = await start(a, true), b = await person(); await enter(b, room); await a.evaluate(() => { const make = GPUDevice.prototype.createBuffer; GPUDevice.prototype.createBuffer = function (d) { if (window.failAt && !--window.failAt) return make.call(this, { ...d, size: 2 ** 45 }); return make.call(this, d); }; });
     await a.click("#power"); await until(a, "spare", /can contribute about [\d.]+ GB/); await a.evaluate(() => { window.failAt = 30; }); await a.click("#yes"); await until(a, "sharetext", /Waiting for a chat/); check(await a.evaluate(() => window.failAt === 0), "the lead ran out of memory once, and loaded anyway with a smaller part");
-    await offer(b, null, "Second"); await until(b, "sharetext", /spare/); check(true, "a second computer joins with its own estimate"); const story = async (p) => { const n = await say(p, LONG); await p.waitForFunction((n) => document.querySelectorAll(".msg")[n + 1]?.textContent.length > 150, n, { timeout: 45_000 }); await p.click("#stop"); return (await reply(p, n)).slice(0, 150); }, one = await story(b);
-    await a.context().close(); await until(b, "sharetext", /Waiting for a chat/, 40_000); await b.click("#new"); const two = await story(b); check(one === two, `the same answer as a computer that never ran out of memory: ${JSON.stringify(one === two ? one : [one, two])}`); await close(b);
+    const story = async (p) => { const n = await say(p, LONG); await p.waitForFunction((n) => document.querySelectorAll(".msg")[n + 1]?.textContent.length > 150, n, { timeout: 45_000 }); await p.click("#stop"); return (await reply(p, n)).slice(0, 150); }, one = await story(b);
+    await offer(b, null, "Second"); await until(b, "sharetext", /runs layers/); check(true, "a second computer joins with its own estimate and gets a part"); await a.context().close();
+    // Compared alone against alone: splitting rounds the numbers sent, which can tip a close call between two words.
+    await until(b, "sharetext", /Waiting for a chat/, 40_000); await b.click("#new"); const two = await story(b); check(one === two, `the same answer as a computer that never ran out of memory: ${JSON.stringify(one === two ? one : [one, two])}`); await close(b);
+  },
+  async join() {
+    // Each of these could hold the whole model, so the first runs it alone. Then two more join, one of them in the middle of an answer.
+    const a = await person(), room = await start(a, true), b = await person(), c = await person(), d = await person(); for (const p of [b, c, d]) await enter(p, room); await offer(a, 0.3, "First"); await until(a, "sharetext", /Waiting for a chat/);
+    const parts = async (n) => { await a.waitForFunction((n) => (document.getElementById("devices").textContent.match(/Layers/g) ?? []).length === n, n, { timeout: 40_000 }); return (await a.locator("#devices").innerText()).replaceAll(/\s+/g, " "); }; await a.click("#more"); check(/Layers 1 to 30 of 30/.test(await parts(1)), "alone, one computer runs the whole model");
+    const n = await say(c, LONG); await words(c, 40); await c.evaluate(() => { let last = performance.now(); window.gap = 0; new MutationObserver(() => { const t = performance.now(); window.gap = Math.max(window.gap, t - last); last = t; }).observe(document.getElementById("thread"), { childList: true, subtree: true, characterData: true }); });
+    await offer(b, 0.3, "Second"); await until(b, "sharetext", /runs layers/, 45_000); await words(c, 260); check(/Layers 1 to 30 of 30/.test(await parts(1)), "a second one joins and gets ready while an answer is being written, and nothing changes yet");
+    const kept = await c.locator(".msg").last().innerText(); await c.click("#stop"); const all = await reply(c, n); check(all.startsWith(kept), `the answer never noticed: ${all.length} letters, longest pause ${((await c.evaluate(() => window.gap)) / 1000).toFixed(1)} s`); check(true, `once nobody is being answered, they share: ${await parts(2)}`);
+    await a.evaluate(() => { window.phases = []; new MutationObserver(() => phases.push([performance.now(), document.getElementById("sharetext").textContent])).observe(document.getElementById("sharetext"), { childList: true }); });
+    await offer(d, 0.3, "Third"); check(true, `a third joins: ${await parts(3)}`); await until(a, "sharetext", /Waiting for a chat/); check(/Paris/.test(await reply(c, await say(c, "What is the capital of France?"))), "and it still answers"); check(true, `the switch took ${await a.evaluate(() => { const i = phases.findLastIndex((x) => /Loading/.test(x[1])); let f = i; while (f > 0 && /Loading/.test(phases[f - 1][1])) f--; return i < 0 ? 0 : Math.round(phases[i + 1][0] - phases[f][0]); })} ms`); await shot(a, "three-computers");
+    await d.click("#power"); check(true, `one leaves: ${await parts(2)}`); await until(a, "sharetext", /Waiting for a chat/); check(/Rome/.test(await reply(c, await say(c, "What is the capital of Italy?"))), "and it answers again"); await close(a, b, c, d);
   },
   async plain() {
     const a = await person(), room = await start(a, false, "?mock=1"), b = await person(); await enter(b, room); await a.click("#power"); check(await a.isHidden("#splitask"), "ordinary rooms look the same"); await a.click("#yes"); await until(a, "sharetext", /Waiting for a chat/);
