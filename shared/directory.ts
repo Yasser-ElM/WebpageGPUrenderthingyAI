@@ -1,5 +1,5 @@
 import { Metrics, summarize, toPrometheus } from "./metrics.js";
-import { MODELS } from "./models.js";
+import { ALL_MODELS } from "./models.js";
 import type { RoomCard, RoomLive, RoomReport } from "./rooms.js";
 
 const STALE_MS = 60_000; // rooms report at least every 20 s while anyone is in them
@@ -43,7 +43,7 @@ export class Directory {
       rooms: { total: rooms.length, active: rooms.filter((r) => r.devices > 0).length, locked: rooms.filter((r) => r.locked).length },
       workers: {
         healthy: sum("devices"), busy: sum("busy"),
-        byModel: MODELS.map((m) => ({ id: m.id, label: m.label, healthy: rooms.reduce((n, r) => n + (r.model === m.id ? r.devices : 0), 0) })).filter((m) => m.healthy > 0),
+        byModel: ALL_MODELS.map((m) => ({ id: m.id, label: m.label, healthy: rooms.reduce((n, r) => n + (r.model === m.id ? r.devices : 0), 0) })).filter((m) => m.healthy > 0),
       },
       clients: sum("people"), queueDepth: sum("queued"), inflight: sum("inflight"),
       ...summarize(this.metrics),

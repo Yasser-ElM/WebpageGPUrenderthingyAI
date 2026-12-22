@@ -9,11 +9,14 @@ addEventListener("hashchange", () => location.reload());
 
 export const cfg = await (await fetch("/api/config")).json();
 
+/** Every model a room can run. The split ones only work in rooms, so they aren't in cfg.models. */
+export const roomModels = [...cfg.models, ...cfg.splitModels ?? []];
+
 // ---- which model option suits this device ----
 export const deviceMemory = navigator.deviceMemory;
 const isMobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1); // iPads say they are Macs
 export const suggested = cfg.models.find((m) => m.tier === suggestTier(deviceMemory));
-export const needs = (m) => `Needs about ${(m.vramMB / 1024).toFixed(1)} GB of graphics memory. Loads ${m.downloadGB} GB, first time only.`;
+export const needs = (m) => m.split ? `Needs about ${Math.round(m.vramMB / 1024)} GB of graphics memory in total, added up across the computers. Each one loads only its part of the ${m.downloadGB} GB.` : `Needs about ${(m.vramMB / 1024).toFixed(1)} GB of graphics memory. Loads ${m.downloadGB} GB, first time only.`;
 
 export async function api(path, { method = "GET", secret, body } = {}) {
   const r = await fetch("/api/rooms" + path, { method, cache: "no-store", headers: { ...(secret && { authorization: `Bearer ${secret}` }), ...(body && { "content-type": "application/json" }) }, body: body && JSON.stringify(body) });
