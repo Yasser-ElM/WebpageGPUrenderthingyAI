@@ -3,7 +3,9 @@
 const ICE = { iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] }; // tells a tab its public address; carries no chats
 
 function wrap(dc) {
-  const c = { send(d) { if (dc.readyState === "open") dc.send(d); }, close() { dc.close(); } };
+  // The other side's first message can arrive just before our end counts as open, so keep early replies.
+  const early = [], c = { send(d) { if (dc.readyState === "open") dc.send(d); else if (dc.readyState === "connecting") early.push(d); }, close() { dc.close(); } };
+  dc.addEventListener("open", () => { for (const d of early.splice(0)) dc.send(d); });
   dc.onmessage = (e) => c.onmessage?.(e.data);
   dc.onclose = () => c.onclose?.();
   return c;

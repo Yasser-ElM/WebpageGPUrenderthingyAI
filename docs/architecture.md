@@ -22,7 +22,7 @@ Three values belong to a room:
 - **code** (locked rooms): `ABCD-2345`, about 40 random bits, stored as a SHA-256 hash salted with the id. Sent in `hello`, never in a URL. 10 wrong tries per IP and room in 10 minutes.
 - **ownerKey**: 128 random bits, kept in the creator's browser. Locks, unlocks and deletes.
 
-REST API: `GET|POST /api/rooms`, `GET|DELETE /api/rooms/:id`, `POST /api/rooms/:id/lock`, `POST /api/rooms/:id/unlock`.
+REST API: `GET|POST /api/rooms`, `GET|DELETE /api/rooms/:id`, `POST /api/rooms/:id/lock`, `POST /api/rooms/:id/unlock`, `POST /api/rooms/:id/laptops`, `POST /api/rooms/:id/site`.
 
 ## Components
 | Path | Role |
@@ -30,6 +30,7 @@ REST API: `GET|POST /api/rooms`, `GET|DELETE /api/rooms/:id`, `POST /api/rooms/:
 | `worker/src/index.ts` | Cloudflare Worker: routes `/ws`, `/healthz`, `/api/status`, `/metrics` to the Durable Object, checks `Origin`, serves static assets. `HubDO` wires Turnstile and JSON logging. |
 | `shared/hub.ts` | The coordinator (runtime independent, runs under Node `ws` and Durable Objects): connection state machine, queue, dispatch, failover, timeouts. |
 | `shared/rooms.ts` | Rooms: codes, locking, deletion, expiry, and the `/api/rooms` routes used by both runtimes. |
+| `shared/introducer.ts`, `shared/takeover.ts`, `web/rtc.js`, `web/laptops.js` | Rooms run by their own laptops: electing a Matchmaker, take-over and direct connections. See `TAKEOVER.md`. |
 | `shared/directory.ts` | The list of rooms and site-wide metrics. |
 | `shared/balancer.ts` | Worker choice: lowest `(inflight + 1) x EWMA time-to-first-token`, skipping stale, saturated and already-failed workers. |
 | `shared/limits.ts` | All limits plus input validation for untrusted chat requests. |

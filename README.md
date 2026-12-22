@@ -34,6 +34,7 @@ The old addresses `/share`, `/donate`, `/devices` and `/cluster` lead to `/rooms
 
 ## Rooms
 - **Room code:** 8 characters, such as `ABCD-2345`. Only a hash is stored. After 10 wrong codes in 10 minutes, a network has to wait.
+- **Run by its laptops (optional):** in a locked room, one helping laptop can be the matchmaker instead of the site, and another takes over if it turns off. See `docs/TAKEOVER.md`.
 - **Whoever made the room** can lock it, unlock it, get a new code or delete it, from the browser they made it in. Clearing that browser's data loses this.
 - **Everyone can see** each room's name, model, lock and how busy it is, in the list.
 - **Clean-up:** rooms unused for 7 days are deleted. A site holds 500 at most.
@@ -52,7 +53,8 @@ npm run dev                      # http://localhost:8080
 
 WebGPU only works on `localhost` or HTTPS. For a second laptop, use `npm start` (see above) or the deployed site.
 
-`npm test` runs the unit tests (49). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
+`npm test` runs the unit tests (63). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
+After changing `shared/hub.ts`, `limits.ts`, `models.ts`, `rooms.ts` or `takeover.ts`, run `npm run build` and commit `web/matchmaker.js`.
 `npm run dev:cf` runs the real Cloudflare Worker locally (needs `wrangler`, installed by `npm install`).
 
 ## Deploy to Cloudflare (free plan)
@@ -127,7 +129,7 @@ From `npm run loadtest` (real coordinator code over real WebSockets; donors are 
 Only numbers measured by the load test in this repo (simulated donors on one machine, so say "load-tested" and not "in production").
 - Built a peer-powered AI chat site on Cloudflare Workers and Durable Objects: people join public or code-locked rooms, their browser tabs run open LLMs with WebGPU, and a WebSocket coordinator per room load-balances requests across them with queueing, heartbeat health checks and automatic failover.
 - Load-tested the coordinator with 120 concurrent WebSocket clients: 100% success on 500 steady-state requests with 1 ms median routing overhead, and 400/400 successful requests while 30% of donors were killed mid-run; the chaos test exposed a failover bug (5/400 lost) that I fixed and documented in a post-mortem.
-- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI/CD (typecheck, 49 tests, smoke test, `wrangler deploy` with repo-secret credentials), plus a runbook with rollback and outage playbooks.
+- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI/CD (typecheck, 63 tests, smoke test, `wrangler deploy` with repo-secret credentials), plus a runbook with rollback and outage playbooks.
 - Hardened the public endpoint and wrote a threat model: per-IP and per-connection rate limits (192 of 200 abusive requests blocked while legitimate traffic stayed at 100%), input validation, Turnstile, Origin checks, output caps and strict plain-text rendering.
 
 ## What you still need to do

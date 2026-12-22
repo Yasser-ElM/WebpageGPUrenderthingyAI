@@ -57,12 +57,12 @@ for (let i = 0; i < Number(rounds); i++) {
   const answers = await owner.p.evaluate(() => document.querySelectorAll(".msg.bot").length);
   await send(); await until(async () => { const t = await lastText(); return t && t.length < REPLY.length; }, 10_000, "answer did not start");
   const t0 = Date.now();
-  if (mode === "crash") mm.p.goto("chrome://crash").catch(() => {}); else if (mode === "goodbye") await mm.c.close(); else await mm.p.click("#power");
+  if (mode === "crash") mm.p.goto("chrome://crash").catch(() => {}); else if (mode === "goodbye") await mm.p.close(); else await mm.p.click("#power");
   await sleep(150); if (shots && mode === "crash") await owner.p.screenshot({ path: `${shots}/3-switching.png` });
   await until(async () => (await lastText()) === REPLY, 40_000, `no answer after ${mode}`);
   assert.equal(await owner.p.evaluate(() => document.querySelectorAll(".msg.bot").length), answers + 1); assert.equal(await owner.p.locator(".msg.err").count(), 0);
   console.log(`${i + 1}. ${mode} of ${mm.name}: answered ${((Date.now() - t0) / 1000).toFixed(1)} s later`);
-  helpers = helpers.filter((t) => t !== mm); if (mode !== "goodbye") await mm.c.close().catch(() => {});
+  helpers = helpers.filter((t) => t !== mm); await mm.c.close().catch(() => {});
   helpers.push(await helper(`Laptop ${String.fromCharCode(68 + i)}`)); await until(async () => (await matchmakers()).length === 1, 10_000, "not exactly one Matchmaker");
 }
 // The owner can give the job back to the site while people are inside, and take it again.

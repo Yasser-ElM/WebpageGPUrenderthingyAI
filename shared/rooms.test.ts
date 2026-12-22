@@ -5,7 +5,7 @@ import { Directory } from "./directory.js";
 import { MODELS } from "./models.js";
 import { cleanName } from "./limits.js";
 import { jsonLogger } from "./log.js";
-import { ROOM_IDLE_MS, Room, card, handleRooms, newCode, newRoom, sha256, type RoomBackend, type RoomRecord, type RoomReport } from "./rooms.js";
+import { ROOM_IDLE_MS, Room, card, handleRooms, newCode, memberId, newRoom, sha256, type RoomBackend, type RoomRecord, type RoomReport } from "./rooms.js";
 
 const M = MODELS[1].id;
 class Fake implements Conn {
@@ -171,4 +171,36 @@ test("rooms API: routes, auth header, and bad input", async () => {
   assert.equal((await call("GET", p, code))!.status, 403); assert.equal((await call("GET", p, locked!.body.code))!.status, 200);
   assert.equal((await call("POST", `${p}/unlock`, ownerKey))!.status, 200); assert.equal((await call("GET", p))!.status, 200);
   assert.equal((await call("DELETE", p, ownerKey))!.status, 200);
+});
+
+test("a locked room can be run by its laptops: the site introduces them and never gets a chat", async () => {
+  const { room, code, ownerKey, saves, reports } = await make({ locked: true });
+  assert.deepEqual(await room.setLaptops("nope", true), { ok: false, code: "not_owner" });
+  const enter = async (hello: object) => { const c = new Fake(), s = room.connect(c, "1.1.1.1"); s.message(JSON.stringify({ type: "hello", ...hello })); await settle(); return { c, s, say: (o: object) => s.message(JSON.stringify(o)) }; };
+  const before = await enter({ role: "client", code });
+  assert.equal((await enter({ role: "peer", secret: "a".repeat(32), code })).c.last("error").code, "mode_changed");
+  assert.ok((await room.setLaptops(ownerKey, true)).ok); assert.equal(saves.at(-1)!.laptops, true); assert.equal(room.card.laptops, true);
+  assert.deepEqual([before.c.last("error").code, before.c.last("error").laptops, before.c.closed], ["mode_changed", true, true]);
+  assert.equal((await enter({ role: "peer", secret: "a".repeat(32), code: "nope" })).c.last("error").code, "wrong_code");
+  assert.equal((await enter({ role: "client", code })).c.last("error").code, "mode_changed");
+  assert.equal((await enter({ role: "peer", secret: "short", code })).c.last("error").code, "bad_request");
+  const a = await enter({ role: "peer", secret: "a".repeat(32), code }), b = await enter({ role: "peer", secret: "b".repeat(32), code });
+  a.say({ type: "can", value: true });
+  assert.equal(b.c.last("roles").matchmaker, await memberId("a".repeat(32)));
+  assert.deepEqual([reports.at(-1)!.steady, reports.at(-1)!.live.devices, reports.at(-1)!.live.people], [true, 1, 2]);
+  await room.setLock(ownerKey, true); // a new code throws everyone out
+  assert.deepEqual([a.c.last("error").code, b.c.closed], ["need_code", true]);
+  await room.setLock(ownerKey, false); assert.equal(room.card.laptops, undefined, "open rooms are run by the site");
+  assert.deepEqual(await room.setLaptops(ownerKey, true), { ok: false, code: "lock_first" });
+});
+
+test("a room can start run by its laptops, but only if it is locked", async () => {
+  assert.equal((await newRoom({ locked: true, laptops: true }))!.record.laptops, true);
+  assert.equal((await newRoom({ locked: false, laptops: true }))!.record.laptops, undefined);
+});
+
+test("a name that looks like a peer greeting still reaches the hub", async () => {
+  const { room } = await make({ locked: false }), c = new Fake(), s = room.connect(c, "1.1.1.1");
+  s.message(JSON.stringify({ type: "hello", role: "worker", model: M, name: "peer" })); await settle();
+  assert.ok(c.last("registered")); s.close();
 });

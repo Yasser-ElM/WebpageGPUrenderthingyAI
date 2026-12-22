@@ -2,7 +2,7 @@
  * Take-over test in real browser tabs, over real WebRTC. Models are faked, so this measures the
  * take-over and not GPUs, and all tabs are on one machine.
  *
- *   npx tsx scripts/takeover.ts [rounds]     needs Playwright with Chromium
+ *   npm run takeover -- [rounds] [result file] [goodbye|crash|sleep]     needs Playwright with Chromium
  *
  * Each round asks a question, stops the Matchmaker in the middle of the answer, and checks that the
  * whole answer still arrives and that exactly one Matchmaker is left. It stops in three ways:
@@ -17,7 +17,7 @@ import { WebSocketServer } from "ws";
 import { readFileSync, writeFileSync } from "node:fs";
 import { Introducer } from "../shared/introducer.js";
 
-const rounds = Number(process.argv[2] ?? 50), out = process.argv[3];
+const rounds = Number(process.argv[2] ?? 50), out = process.argv[3], only = process.argv[4];
 const { chromium } = createRequire("/")("playwright");
 const bundle = (await build({ stdin: { contents: `export { PeerRoom } from "./shared/takeover.ts"; export { Hub } from "./shared/hub.ts"; export { MODELS } from "./shared/models.ts";`, resolveDir: process.cwd() }, bundle: true, format: "esm", write: false })).outputFiles[0].text;
 const page = `<!doctype html><title>t</title><script type="module">
@@ -66,7 +66,7 @@ const results: { mode: string; ok: boolean; waitMs?: number; note?: string }[] =
 await until(async () => (await leaders()) === 1, 10_000, "first Matchmaker");
 const plain: any = await chat.p.evaluate("askNow('warm up')"); console.log("no take-over: longest gap", Math.round(plain.gap), "ms");
 for (let i = 0; i < rounds; i++) {
-  const mode = ["goodbye", "crash", "sleep"][i % 3];
+  const mode = only ?? ["goodbye", "crash", "sleep"][i % 3];
   try {
     const mm = sharers.find((t) => t.id === intro.state.matchmaker)!, turn = intro.state.turn;
     const answer = chat.p.evaluate(`askNow('q${i}')`) as Promise<any>;

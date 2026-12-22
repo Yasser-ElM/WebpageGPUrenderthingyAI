@@ -33,7 +33,8 @@ export function connectRoom({ room, hello, onMessage, onChange }) {
   function lost(ws) {
     if (net.ws !== ws) return;
     net.ws = null; net.ready = false; if (stopped) return;
-    delay = room.laptops ? 100 : Math.min((delay || 500) * 2, 15000); // a laptop room's socket waits by itself until there is a matchmaker timer = setTimeout(open, delay * (0.7 + Math.random() * 0.6));
+    // A laptop room's socket waits by itself until there is a matchmaker.
+    delay = room.laptops ? 100 : Math.min((delay || 500) * 2, 15000); timer = setTimeout(open, delay * (0.7 + Math.random() * 0.6));
     onChange();
   }
   open();
