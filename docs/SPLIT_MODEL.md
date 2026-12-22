@@ -27,7 +27,7 @@ If a computer leaves, the answer pauses and the text so far is kept. The layers 
 3. **Shared memory:** a graphics chip without its own memory uses the computer's. There it stops at half of `navigator.deviceMemory`, or of 4 GB if the browser doesn't tell. That number is rounded and capped, so computers with a lot of memory are underestimated. It counts as having its own memory if it is made by NVIDIA, or isn't Apple's and reads faster than 150 GB/s.
 4. **Margin:** 90% of what worked is used if the chip has its own memory, 75% if it shares. Never more than 24 GB.
 
-`plan.js` then uses as few computers as it can, because each extra one adds a trip over the network to every word. If the lead can hold the whole model, it takes the full load. Otherwise the fastest computer is filled up first, and the next only takes what is left. If one still runs out of memory while loading, it tries again with 70% of the amount. "Advanced" has a manual setting. The result is what is free right now, not the card's size.
+`plan.js` then shares the layers out by speed, up to what each can hold: twice as fast means about twice the layers. A computer on its own takes the whole model if it fits. If one still runs out of memory while loading, it tries again with 70% of the amount. "Advanced" has a manual setting. The result is what is free right now, not the card's size.
 
 On a real NVIDIA (Turing) card in a Windows PC, reading took 140 ms at 2.5 GB and 1,000 to 1,650 ms at 2.75 GB, so the edge is easy to see. Other cards haven't been tried.
 
@@ -54,7 +54,7 @@ Whoever starts a room picks "Each runs a full copy" (the default) or "Split one 
 - **Every chat is separate.** Each question arrives with that person's own conversation, and the model reads only that. Up to four are answered at once, or fewer when memory is tight.
 - **A helper leaves:** answers pause and everyone sees how much memory is missing. When there is enough again, they carry on from the same word.
 - **The lead leaves:** it gets 10 seconds to come back. Then another computer takes over and loads the model again. Answers being written are lost.
-- **Extra computers** wait as spares, so nothing has to reload when someone joins.
+- **Someone joins:** the layers are shared out again, without touching any answer. The newcomer loads its part first, while the others carry on. Then the group waits until no answer is being written and switches (`Lead.share`). The others already have their new, smaller parts, so they only let go of the rest (`Stage.refit`), which takes milliseconds. The newcomer's place in line is picked so the others have little or nothing to download. In a room that is never quiet, the newcomer keeps waiting.
 
 | File | Role |
 |---|---|

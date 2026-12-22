@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 const load = (f: string) => import(new URL(`../../web/split/${f}.js`, import.meta.url).href);
 const { planSplit } = await load("plan"), { fromHalf, toHalf, toGpu, readRow, gpuFormat } = await load("quant"), { Link, LeftError } = await load("link"), { Tokenizer } = await load("tokenizer"), { Group } = await load("group"), { ceiling, probe } = await load("measure");
 
-test("shares out every layer once, in order, filling the biggest computer first", () => {
+test("shares out every layer once, in order, by how much each computer can hold", () => {
   const layers = new Array(30).fill(10);
-  assert.deepEqual(planSplit(layers, [200, 200]), [{ from: 0, to: 20 }, { from: 20, to: 30 }]);
+  assert.deepEqual(planSplit(layers, [200, 200]), [{ from: 0, to: 15 }, { from: 15, to: 30 }]);
   assert.deepEqual(planSplit(layers, [100, 200]), [{ from: 0, to: 10 }, { from: 10, to: 30 }]);
   for (let i = 0; i < 300; i++) {
     const offers = Array.from({ length: 1 + (i % 6) }, (_, j) => 25 + ((i * 37 + j * 91) % 200)), p = planSplit(layers, offers, { hostExtra: 15, working: 5 });
@@ -14,11 +14,11 @@ test("shares out every layer once, in order, filling the biggest computer first"
     let at = 0; p.forEach((x: { from: number; to: number }, j: number) => { assert.equal(x.from, at); assert.ok(x.to >= x.from && x.to - x.from <= room[j]); at = x.to; }); assert.equal(at, 30);
   }
 });
-test("one computer takes the whole model if it can, and others only take what is left", () => {
+test("everyone gets layers by how fast they are, but never more than they can hold", () => {
   const layers = new Array(30).fill(10), n = (rooms: number[], speeds: any[] = [], more = {}) => planSplit(layers, rooms, { speeds, ...more }).map((p: any) => p.to - p.from);
-  assert.deepEqual(n([300, 300], [5, 50]), [30, 0], "the Host, even if a helper is faster: no trip over the network"); assert.deepEqual(n([100, 300, 300], [90, 10, 20]), [0, 0, 30], "or else the fastest that fits it all");
-  assert.deepEqual(n([200, 200], [20, 10]), [20, 10]); assert.deepEqual(n([200, 200], [10, 20]), [10, 20], "the fastest is filled first"); assert.deepEqual(n([200, 150, 200], [30, 10, 20]), [20, 0, 10], "nobody else is bothered");
-  assert.deepEqual(n([200, 250], [90, undefined]), [5, 25], "a speed is missing, so the biggest goes first"); assert.deepEqual(n([310, 100], [], { hostExtra: 20 }), [29, 1], "the word picker needs room too");
+  assert.deepEqual(n([1000], [20]), [30], "alone, one computer takes the full load"); assert.deepEqual(n([1000, 1000], [20, 10]), [20, 10]); assert.deepEqual(n([1000, 1000, 1000], [20, 10, 30]), [10, 5, 15], "one more joins");
+  assert.deepEqual(n([100, 1000], [90, 10]), [10, 20], "the fast one is full"); assert.deepEqual(n([1000, 1000], [10, 10], { hostExtra: 100 }), [10, 20], "picking the words counts as work");
+  assert.deepEqual(n([100, 200], [90, undefined]), [10, 20], "a speed is missing, so memory decides");
 });
 // A pretend graphics card: `fits` chunks of its own memory, then `spill` more in slow memory, then errors.
 function card(fits: number, spill = 0, { rate = 200, dies = false, hiccup = -1 } = {}) {

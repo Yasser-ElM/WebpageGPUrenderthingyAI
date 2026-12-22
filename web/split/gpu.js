@@ -167,10 +167,16 @@ export function layerBytes(model, ctx, chats = 1) {
 }
 export const headBytes = (model) => gpuBytes(model.tensors.get("output.weight") ?? model.tensors.get("token_embd.weight"));
 
+const outOfMemory = () => Object.assign(new Error("A graphics card ran out of memory, so that computer will get a smaller part. Try again."), { oom: true });
+/** The pieces of the file that layers from to to need. The Host also needs the word list and the word picker. */
+const tensorsFor = (model, { from, to, host }) => [...model.tensors.values()].filter((t) => { const m = /^blk\.(\d+)\./.exec(t.name); return m ? +m[1] >= from && +m[1] < to : host; });
+/** Puts those pieces in the browser's cache, so a Stage can load them quickly later. */
+export async function download(model, part, signal) { for (const t of tensorsFor(model, part)) { signal?.throwIfAborted(); await model.source.read(t.offset, t.bytes); } }
+
 export class Stage {
   /** Holds layers from (included) to to (not included), and remembers `chats` separate chats. math: "float" or "int" skips the speed test. The Host's stage also has the word list and the word picker. */
   constructor(device, model, { from, to, ctx, host = false, smooth = true, chats = 1, math = null }) {
-    Object.assign(this, { device, model, from, to, ctx, host, smooth, chats, math, speeds: null, cost: [0, 0], jobSize: 0, layers: [], buffers: [], pipelines: new Map() });
+    Object.assign(this, { device, model, from, to, ctx, host, smooth, chats, math, speeds: null, cost: [0, 0], jobSize: 0, layers: [], buffers: [], memory: [], got: {}, pipelines: new Map() });
     const S = GPUBufferUsage.STORAGE, IN = GPUBufferUsage.COPY_DST, OUT = GPUBufferUsage.COPY_SRC, c = model.cfg;
     const b = (n, usage = S) => this.buffer(n * 4, usage);
     this.u = this.buffer(16, GPUBufferUsage.UNIFORM | IN);
@@ -202,10 +208,8 @@ export class Stage {
 
   /** Downloads this stage's tensors and nothing else. onProgress(bytesDone, bytesTotal) */
   async load(onProgress, signal) {
-    const { cfg: c, tensors, source } = this.model, wanted = [...tensors.values()].filter((t) => {
-      const m = /^blk\.(\d+)\./.exec(t.name); return m ? +m[1] >= this.from && +m[1] < this.to : this.host;
-    });
-    const total = wanted.reduce((n, t) => n + t.bytes, 0); let done = 0; const got = {};
+    const { cfg: c, source } = this.model, wanted = tensorsFor(this.model, this);
+    const total = wanted.reduce((n, t) => n + t.bytes, 0); let done = 0; const got = this.got = {};
     this.device.pushErrorScope("out-of-memory"); this.device.pushErrorScope("validation");
     try {
       for (const t of wanted) {
@@ -224,15 +228,30 @@ export class Stage {
       if (this.math !== "int" && this.math !== "float") await this.tune(got[`blk.${this.from}.ffn_down.weight`] ?? got["output.weight"] ?? got["token_embd.weight"]);
       const heavy = wanted.filter((t) => t.rows > 1 && t.name.startsWith("blk.")).reduce((n, t) => n + gpuBytes(t), 0) / Math.max(1, this.to - this.from);
       if (this.speeds) this.cost = [0, 1].map(() => (heavy / 1e6 / this.speeds[this.math]) * 1.2 || 0); // a first guess, so even the first job is the right size
-      for (let i = this.from; i < this.to; i++) this.layers.push(this.layer((n) => got[`blk.${i}.${n}`]));
+      this.build();
       if (this.host) this.buildHead(got);
     } finally {
       const bad = await this.device.popErrorScope(), oom = await this.device.popErrorScope();
-      if (oom) throw Object.assign(new Error("A graphics card ran out of memory, so that computer will get a smaller part. Try again."), { oom: true });
+      if (oom) throw outOfMemory();
       if (bad) throw new Error("The graphics card refused the model: " + bad.message);
     }
     return this;
   }
+
+  /**
+   * Keeps only some of the layers it has, with nothing to load, and starts every chat's memory afresh.
+   * False means it doesn't have them all, and nothing has changed.
+   */
+  async refit({ from, to, chats }) {
+    if (from === this.from && to === this.to && chats === this.chats) return true;
+    if (from < this.from || to > this.to || from >= to) return false;
+    const free = (bs) => { const gone = new Set(bs); for (const b of gone) b.destroy(); this.buffers = this.buffers.filter((b) => !gone.has(b)); };
+    const out = Object.keys(this.got).filter((n) => { const m = /^blk\.(\d+)\./.exec(n); return m && (+m[1] < from || +m[1] >= to); });
+    free([...this.memory, ...out.map((n) => this.got[n].buf)]); for (const n of out) delete this.got[n];
+    this.memory = []; Object.assign(this, { from, to, chats }); this.device.pushErrorScope("out-of-memory"); this.build();
+    if (await this.device.popErrorScope()) throw outOfMemory(); return true;
+  }
+  build() { this.layers = []; for (let i = this.from; i < this.to; i++) this.layers.push(this.layer((n) => this.got[`blk.${i}.${n}`])); }
 
   /** One line for the speed details on the page. */
   about() {
@@ -259,6 +278,7 @@ export class Stage {
   layer(t) {
     const c = this.model.cfg, { heads: H, kvHeads: K, headDim: D } = c;
     const memory = Array.from({ length: this.chats }, () => ({ k: this.buffer(this.ctx * K * D * 2, GPUBufferUsage.STORAGE), v: this.buffer(this.ctx * K * D * 2, GPUBufferUsage.STORAGE) })), eps = c.eps.toExponential();
+    this.memory.push(...memory.flatMap((m) => [m.k, m.v]));
     const each = (n) => (T) => [Math.ceil((T * n) / 256)], add = "a[i] += b[i];";
     const make = [
       this.op(norm(c.dim, eps), [t("attn_norm.weight").buf, this.h, this.x], (T) => [T]),
@@ -347,7 +367,7 @@ export class Stage {
     const out = new Float32Array(this.read.getMappedRange(0, n * 4).slice(0)); this.read.unmap(); return out;
   }
 
-  destroy() { this.buffers.forEach((b) => b.destroy()); this.buffers = []; this.layers = []; this.words = null; }
+  destroy() { this.buffers.forEach((b) => b.destroy()); this.buffers = []; this.layers = []; this.got = {}; this.memory = []; this.words = null; }
 }
 
 /** GB of weights a second, timed with the engine's own maths on made-up weights about as big as one from a big model. */

@@ -30,7 +30,7 @@ const answer = async (h) => { await h.waitForSelector("#stop", { state: "hidden"
 const same = (t) => check(!!t && t === results.alone, `same answer as the model in one piece${t === results.alone ? "" : `: ${JSON.stringify(t)}`}`);
 
 const runs = {
-  async alone(c) { const h = await host(c); await helperTab(h); await load(h); check(/Not needed/.test(await h.locator("#members").innerText()), "one computer that fits it all takes the full load"); await ask(h); results.alone = await answer(h); check(results.alone.length > 40, JSON.stringify(results.alone)); },
+  async alone(c) { const h = await host(c); await load(h); await ask(h); results.alone = await answer(h); check(results.alone.length > 40, JSON.stringify(results.alone)); },
   async two(c) { const h = await host(c, "&gb=0.09"), p = await helperTab(h); await load(h); const mb = (p) => (sent.get(p) / 1e6).toFixed(0); check(sent.get(p) < size * 0.8, `the helper downloaded ${mb(p)} MB and the Host ${mb(h)} MB of a ${(size / 1e6).toFixed(0)} MB model`); await ask(h); same(await answer(h)); },
   async slow(c) { const h = await host(c, "&delay=20&mbps=20&gb=0.07"); await helperTab(h); const p = await helperTab(h); await load(h); await h.waitForFunction(() => /straight/.test(document.getElementById("state").textContent)); await ask(h); same(await answer(h)); await p.close(); },
   async detour(c) {
@@ -50,8 +50,8 @@ const runs = {
     const p = await helperTab(h); await load(h); await ask(h); await h.waitForFunction(() => (document.querySelectorAll(".msg")[1]?.textContent.length ?? 0) > 25); await p.close();
     await h.waitForFunction(() => /^Paused/.test(document.getElementById("state").textContent)); const kept = await h.locator(".msg").last().textContent();
     check(results.alone.startsWith(kept), `paused with the answer so far kept: ${JSON.stringify(kept)}`); await helperTab(h); same(await answer(h));
-    // With a spare computer around, that one takes the layers over.
-    const g = await host(c, "&gb=0.09"), used = await helperTab(g), spare = await helperTab(g); await load(g); check(/Not needed/.test(await g.locator("#members").innerText()), "a computer that isn't needed stays free"); await ask(g); await g.waitForFunction(() => (document.querySelectorAll(".msg")[1]?.textContent.length ?? 0) > 25); const idle = /Not needed/.test(await g.locator("#members tr").nth(1).innerText()) ? used : spare; await (idle === used ? spare : used).close(); same(await answer(g));
+    // With room to spare, the others take the layers over by themselves.
+    const g = await host(c), used = await helperTab(g); await helperTab(g); await load(g); await ask(g); await g.waitForFunction(() => (document.querySelectorAll(".msg")[1]?.textContent.length ?? 0) > 25); await used.close(); same(await answer(g));
   },
   async private(c) {
     // Two people ask at the same moment. Each must see only their own chat, and their answers must not mix.
