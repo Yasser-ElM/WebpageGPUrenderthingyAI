@@ -1,6 +1,6 @@
 # Splitting one model across computers
 
-Experiment, at `/split`. Not linked from the site's menu and not connected to rooms yet. In a room, every computer runs a whole copy of the model. Here each computer holds only some of its layers, so a group can run a model too big for any one of them. Adding computers makes room for a bigger model. It does not make answers faster.
+The engine behind split rooms. `/split` is its own test page, not linked from the site's menu. In an ordinary room, every computer runs a whole copy of the model. Here each computer holds only some of its layers, so a group can run a model too big for any one of them. Adding computers makes room for a bigger model. It does not make answers faster.
 
 ## How it works
 1. The **Host** (the person chatting) turns text into numbers and runs the first layers.
@@ -30,6 +30,24 @@ If a computer leaves, the answer pauses and the text so far is kept. The layers 
 | `page.js` | The page |
 
 Supported models: Llama-type with ordinary positions (SmolLM2), Qwen2 and Qwen3, as GGUF files. Context: 2,048 word pieces.
+
+## In rooms
+Whoever starts a room picks "Each runs a full copy" (the default) or "Split one big model". Chats in a split room take the same path as in any other room, through the matchmaker and its limits. Only the answering side is different.
+
+- **One computer leads.** The matchmaker picks the one offering the most memory. It holds the first layers, reads every chat and writes the answers. The other computers are helpers.
+- **Nobody copies codes.** The matchmaker passes the invite and reply codes between the lead and each helper. After that, the numbers go directly between the computers.
+- **Every chat is separate.** Each question arrives with that person's own conversation, and the model reads only that. Up to four are answered at once, or fewer when memory is tight.
+- **A helper leaves:** answers pause and everyone sees how much memory is missing. When there is enough again, they carry on from the same word.
+- **The lead leaves:** it gets 10 seconds to come back. Then another computer takes over and loads the model again. Answers being written are lost.
+- **Extra computers** wait as spares, so nothing has to reload when someone joins.
+
+| File | Role |
+|---|---|
+| `shared/split.ts` | Matchmaker: picks the lead, passes codes, checks what the lead reports |
+| `web/split-room.js` | This computer's side of the "Add this computer" button |
+| `web/split-lead.js` | The lead: brings in helpers, loads the model, runs the chats |
+
+Check it: `npm run dev`, then `node scripts/split-room-check.mjs <SmolLM2-135M-Instruct.Q4_1.gguf>`. It uses separate browser profiles on one machine, so two real computers and the real Qwen3 models have **not** been tried in a room yet.
 
 ## Try it
 - **One computer:** open `/split`, press "Open a helper tab here", then "Load the model".

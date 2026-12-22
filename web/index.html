@@ -4,8 +4,10 @@
 <header id="bar" hidden><div class="top"><div class="what"><b id="rname"></b><span class="mute small" id="rinfo"></span></div><span class="badge" id="rlock"></span><button id="power" class="primary">Add this computer</button><button id="more" aria-expanded="false" aria-controls="panel">Room info</button></div>
 <div id="sharing" hidden><progress id="shareprog" max="1" hidden></progress><p class="small" id="sharetext" role="status"></p></div>
 <section class="card" id="ask" hidden><h2>Add this computer's power?</h2><p id="askmodel"></p>
-<ul><li>While this tab is open, your computer answers chats for everyone in the room.</li><li>You could read those chats, and nobody checks them for offensive content.</li><li>It uses your graphics chip, battery and data. You can stop at any time.</li></ul>
+<ul id="asklist"><li>While this tab is open, your computer answers chats for everyone in the room.</li><li>You could read those chats, and nobody checks them for offensive content.</li><li>It uses your graphics chip, battery and data. You can stop at any time.</li></ul>
 <label class="field" for="device">Name of this computer, shown in the room</label><input type="text" id="device" maxlength="40" autocomplete="off">
+<div id="splitask" hidden><label class="field" for="offer">Graphics memory to offer</label><select id="offer"></select><p class="mute small">Browsers can't see how much your graphics card has. In Windows, look in Task Manager under Performance, GPU, and offer less than the total.</p>
+<label class="check"><input type="checkbox" id="smooth" checked><span>Keep this computer smooth. Turn off for faster answers, but everything else may lag.</span></label></div>
 <p class="actions"><button class="primary" id="yes">Add my computer</button><button id="no">Not now</button></p></section>
 <section class="card" id="panel" hidden>
 <h2>Computers helping</h2><div class="scroll"><table class="wide" id="devices"></table></div>
@@ -26,7 +28,7 @@
 <p id="note"></p><div id="turnstile"></div>
 </div></main>
 <script type="module">
-import { $, api, cfg, copy, el, forgetRoom, message, needs, prefs, roomId, saveRoom, savedRooms, setPref, suggested, twoStep } from "/app.js";
+import { $, api, cfg, copy, el, forgetRoom, message, needs, prefs, roomId, roomModels, saveRoom, savedRooms, setPref, suggested, twoStep } from "/app.js";
 import { fitHistory, splitThinking } from "/lib.js";
 import * as engine from "/engine.js";
 import { FATAL, connectRoom } from "/room.js";
@@ -48,23 +50,33 @@ for (const [label, list] of [["Everyday", cfg.models.filter((m) => m.tier)], ["B
   $("model").append(el("optgroup", { label }, ...list.map((m) => el("option", { value: m.id, textContent: `${m.label} (${m.downloadGB} GB)` }))));
 $("model").value = cfg.models.some((m) => m.id === prefs.model) ? prefs.model : suggested.id;
 $("model").hidden = !local; $("model").onchange = () => { setPref("model", $("model").value); };
-const model = () => cfg.models.find((m) => m.id === (local ? $("model").value : room?.model));
+const model = () => roomModels.find((m) => m.id === (local ? $("model").value : room?.model));
 
 let history = [], current = null, net = null, token, sharer = null;
-const ready = () => local || !!net?.ready;
+/** A split room's state: {phase, offeredGB, missingGB, progress}. Nothing for other rooms. */
+const split = () => (net?.ready ? net.stats?.split : null);
+const ready = () => local || (!!net?.ready && (!room?.split || split()?.phase === "ready"));
+/** What a split room is waiting for, or "" when it can answer. */
+function splitNote() {
+  const v = split(); if (!v || v.phase === "ready") return "";
+  if (v.phase === "loading") return `Loading the model across the group: ${Math.round(v.progress * 100)}%.`;
+  return v.missingGB ? `The group needs about ${Math.max(0.1, v.missingGB).toFixed(1)} GB more graphics memory. It has ${v.offeredGB} GB so far.` : "Working out who holds which part of the model...";
+}
 function paint() {
   const stats = net?.ready ? net.stats : null, online = stats?.models[0]?.workers ?? 0, people = stats?.people ?? 0;
   $("q").maxLength = local ? LOCAL.chars : cfg.limits.maxPromptChars;
+  const v = splitNote();
   if (local) $("note").textContent = "Runs on this computer. Your chat never leaves it.";
   else if (net?.ready && !online && sharer?.state.phase === "off") {
     const add = el("button", { className: "link", type: "button", textContent: "Add this one" }); add.onclick = askToShare;
     $("note").replaceChildren("No computers are helping in this room yet. ", add, " or ", el("a", { href: "/" + location.search, textContent: "chat on your own" }), ".");
-  } else $("note").textContent = "Don't type anything private: the person whose computer answers could read it.";
+  } else $("note").textContent = v || (room?.split ? "Your chat is separate from everyone else's, but the computer leading this room reads it. Don't type anything private." : "Don't type anything private: the person whose computer answers could read it.");
+  if (current?.remote && room?.split) { if (v) status(`Paused, because a computer left. ${v}`); else if (/^Paused/.test($("status").textContent)) status(""); }
   $("send").disabled = !!current || !ready(); $("send").hidden = !!current; $("stop").hidden = !current;
   $("place").disabled = $("model").disabled = !!current;
   $("new").hidden = !!current || $("main").classList.contains("empty");
   if (room) {
-    $("rinfo").textContent = `${model()?.label} · ${online} ${online === 1 ? "computer" : "computers"} helping · ${people} ${people === 1 ? "person" : "people"} here`;
+    $("rinfo").textContent = `${model()?.label}${room.split ? ", split" : ""} · ${online} ${online === 1 ? "computer" : "computers"} helping · ${people} ${people === 1 ? "person" : "people"} here`;
     const p = sharer?.state.phase ?? "off"; $("power").textContent = p === "off" ? "Add this computer" : "Stop helping"; $("power").className = p === "off" ? "primary" : "";
   }
 }
@@ -115,7 +127,7 @@ function onMessage(m) {
   if (m.type === "error" && m.code === "room_changed") return; // reconnects by itself
   if (!current?.remote) return;
   if (m.type === "error") fail(m.message);
-  else if (m.type === "queued") status(m.retry ? "That computer dropped out, trying another..." : "Waiting for a free computer...");
+  else if (m.type === "queued") status(room.split ? "Waiting for your turn..." : m.retry ? "That computer dropped out, trying another..." : "Waiting for a free computer...");
   else if (m.type === "restart") { current.text = ""; show(current); status("That computer dropped out, starting again on another..."); }
   else if (m.type === "routed") status("");
   else if (m.type === "delta") { current.text += m.text; show(current); }
@@ -135,11 +147,11 @@ async function enter(code) {
   let info;
   try { info = await api("/" + roomId, { secret: code }); }
   catch (err) { room = err.room ?? room; if (err.code) return shut(err.code, err.message); status("Can't reach the site. Trying again..."); return void setTimeout(() => enter(code), 4000); }
-  room = info.room; saveRoom({ id: room.id, name: room.name, code: room.locked ? code : undefined });
+  room = info.room; room.split = !!model()?.split; saveRoom({ id: room.id, name: room.name, code: room.locked ? code : undefined });
   document.title = room.name; $("rname").textContent = room.name; $("rlock").textContent = room.locked ? "Locked" : "Open"; $("rlock").className = "badge" + (room.locked ? "" : " ok");
   if (![...$("place").options].some((o) => o.value === room.id)) $("place").options[0].after(el("option", { value: room.id, textContent: `Room: ${room.name}` })); $("place").value = room.id;
   $("codeform").hidden = true; for (const x of [$("bar"), document.querySelector(".dock"), $("thread"), $("hero")]) x.hidden = false;
-  sharer ??= createSharer({ room, model: model(), code: () => saved()?.code, onState });
+  sharer ??= (room.split ? (await import("/split-room.js")).createSplitSharer : createSharer)({ room, model: model(), code: () => saved()?.code, onState });
   setupPanel(); devices(info.devices); join(); paint(); $("q").focus();
 }
 function join() {
@@ -156,17 +168,27 @@ function askToShare() {
   const m = model(), ua = navigator.userAgent; let name; try { name = localStorage.getItem("gpushare.device"); } catch { /* blocked */ }
   $("device").value ||= name ?? (/CrOS/.test(ua) ? "Chromebook" : /Windows/.test(ua) ? "Windows PC" : /Mac/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux PC" : "Computer");
   $("askmodel").textContent = `This room runs ${m.label}. ${needs(m)} It stays in your browser's cache, with nothing to install.`;
+  if (room.split) {
+    $("askmodel").textContent = `This room splits ${m.label} across its computers. Yours loads only its part, which stays in your browser's cache, with nothing to install.`;
+    $("asklist").replaceChildren(...["Keep this tab open. If you leave, everyone's answers pause until the others can cover your part.", "One computer leads: it reads everyone's chats, and it could be yours. The others only pass numbers along, though someone skilled could work out parts of a chat from those.", "The computers connect to each other directly, so the other people helping can see your internet address.", "It uses your graphics chip, battery and data. You can stop at any time."].map((textContent) => el("li", { textContent })));
+    if (!$("offer").options.length) { const last = Number(prefs.offerGB) || 4; $("offer").append(...[1, 2, 3, 4, 6, 8, 12, 16, 24].map((n) => el("option", { value: n, textContent: `${n} GB`, selected: n === last }))); }
+    $("splitask").hidden = false;
+  }
   $("panel").hidden = true; $("more").setAttribute("aria-expanded", "false"); $("ask").hidden = false; $("yes").focus();
 }
 $("power").onclick = () => (sharer.state.phase === "off" ? askToShare() : sharer.stop());
 $("no").onclick = () => ($("ask").hidden = true);
-$("yes").onclick = () => { try { localStorage.setItem("gpushare.device", $("device").value); } catch { /* blocked */ } $("ask").hidden = true; sharer.start($("device").value).catch(() => {}); };
+$("yes").onclick = () => { try { localStorage.setItem("gpushare.device", $("device").value); } catch { /* blocked */ } $("ask").hidden = true; if (room.split) setPref("offerGB", Number($("offer").value)); sharer.start($("device").value, room.split && { offerGB: Number($("offer").value), smooth: () => $("smooth").checked }).catch(() => {}); };
 
 // ---- room info ----
 let watch;
 function devices(list) {
   const row = (cells, tag = "td") => el("tr", {}, ...cells.map((t) => el(tag, { textContent: t })));
   const STATE = { idle: "Ready", busy: "Answering", asleep: "Paused, tab went to sleep", silent: "Paused, asleep or offline" };
+  if (room.split) {
+    const part = ({ state, place: p }) => (state === "asleep" || state === "silent" ? STATE[state] : p?.state === "layers" ? `Layers ${p.from + 1} to ${p.to} of ${p.of}` : { spare: "Spare, holds nothing yet", unreachable: "Can't connect to the lead" }[p?.state] ?? (p?.lead ? "Starting" : "Connecting"));
+    return $("devices").replaceChildren(...(list.length ? [row(["Name", "Job", "Offers", "Part of the model"], "th"), ...list.map((d) => row([d.name, d.place ? (d.place.lead ? "Lead" : "Helper") : "–", d.offerGB ? `${d.offerGB} GB` : "–", part(d)]))] : [row(["None yet. Add this one, or bring people in."])]));
+  }
   $("devices").replaceChildren(...(list.length ? [row(["Name", "State", "Answers", "First word"], "th"), ...list.map((d) => row([d.name, STATE[d.state], d.served, d.latencyMs == null ? "–" : (d.latencyMs / 1000).toFixed(1) + " s"]))] : [row(["None yet. Add this one, or bring people in."])]));
 }
 async function poll() { clearTimeout(watch); if ($("panel").hidden) return; if (!document.hidden) try { devices((await api("/" + roomId, { secret: saved()?.code })).devices); } catch { /* the chat connection reports problems */ } watch = setTimeout(poll, 4000); }

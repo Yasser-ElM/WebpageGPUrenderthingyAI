@@ -21,7 +21,7 @@ LAN_HOST=<your computer's address> docker compose up -d   # or Docker
 ```
 Your browser opens at `http://localhost:8080`: start a room and open its address on your other computers. They join over HTTPS with a certificate the server makes itself, because WebGPU needs HTTPS. Details, settings and tunnels: `docs/SELF_HOSTING.md`.
 
-**Experiment:** `/split` runs one model across several computers, each holding some of its layers. See `docs/SPLIT_MODEL.md`.
+**Split rooms:** a room can also cut one big model into parts, one per computer, to run a model none of them could run alone. It is slower, and answers pause if a computer leaves. `/split` is the engine's test page. See `docs/SPLIT_MODEL.md`.
 
 ## Pages
 | Page | What it does |

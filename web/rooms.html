@@ -5,8 +5,11 @@
 <form class="card" id="create" hidden><h2>Start a room</h2>
 <label class="field" for="name">Name</label><input type="text" id="name" maxlength="40" placeholder="Study group" autocomplete="off" required>
 <p class="mute small">Everyone can see the name in the list, even if the room is locked.</p>
+<fieldset><legend>How the computers work together</legend>
+<label class="check"><input type="radio" name="mode" value="" checked> <span><b>Each runs a full copy.</b> Faster, and people get answers at the same time. If one leaves, another takes over. The model has to fit on one computer.</span></label>
+<label class="check"><input type="radio" name="mode" value="1"> <span><b>Split one big model.</b> Each computer holds a part, so together you can run a model too big for any one of them. It is slower, and answers pause if one of the computers leaves.</span></label></fieldset>
 <fieldset><legend>Model</legend><p class="mute small" id="tip">Only computers that add their power have to load it. People who just chat don't.</p><div id="models"></div></fieldset>
-<fieldset><legend>Who can join</legend>
+<fieldset><legend>Who can join</legend><p class="mute small" id="trust" hidden>A code is a good idea for a split room. One person closing their tab pauses everyone's answers, and the computers helping can see each other's internet address.</p>
 <label class="check"><input type="radio" name="lock" value="" checked> <span><b>Open.</b> Anyone can walk in.</span></label>
 <label class="check"><input type="radio" name="lock" value="1"> <span><b>Locked.</b> People need a room code. You get one to pass on.</span></label></fieldset>
 <div id="turnstile"></div>
@@ -15,8 +18,8 @@
 <ul class="rooms" id="list"></ul><p class="mute" id="state" role="status">Looking for rooms...</p>
 </main>
 <script type="module">
-import { $, api, cfg, el, forgetRoom, needs, saveRoom, savedRooms, suggested } from "/app.js";
-const byId = Object.fromEntries(cfg.models.map((m) => [m.id, m])), plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+import { $, api, cfg, el, forgetRoom, needs, roomModels, saveRoom, savedRooms, suggested } from "/app.js";
+const byId = Object.fromEntries(roomModels.map((m) => [m.id, m])), plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // ---- the list ----
 let timer;
@@ -27,6 +30,7 @@ async function refresh() {
     for (const id of Object.keys(mine)) if (!rooms.some((r) => r.id === id)) forgetRoom(id); // deleted
     $("list").replaceChildren(...rooms.map((r) => el("li", {}, el("a", { href: `/${location.search}#${r.id}` },
       el("span", { className: "what" }, el("b", { textContent: r.name }), el("span", { className: "mute small", textContent: `${byId[r.model]?.label ?? "Unknown model"} · ${r.devices ? plural(r.devices, "computer", "computers") + " helping" : "no computers yet"}${r.people ? ` · ${plural(r.people, "person", "people")} here` : ""}` })),
+      ...(byId[r.model]?.split ? [el("span", { className: "badge", textContent: "Split" })] : []),
       ...(mine[r.id]?.ownerKey ? [el("span", { className: "badge", textContent: "Yours" })] : []),
       el("span", { className: "badge" + (r.locked ? "" : " ok"), textContent: r.locked ? "Locked" : "Open" })))));
     $("state").textContent = rooms.length ? "" : "No rooms yet. Start the first one.";
@@ -39,15 +43,23 @@ refresh();
 // ---- a new room ----
 const group = (title, list) => [el("p", { className: "group", textContent: title }), el("div", { className: "opts" }, ...list.map((m) => el("label", { className: "opt" }, el("input", { type: "radio", name: "model", value: m.id, checked: m === suggested }),
   el("span", {}, el("strong", { textContent: m.label }), el("span", { className: "line", textContent: m.about }), el("span", { className: "line mute small", textContent: needs(m) })))))];
-$("models").append(...group("Bigger models, for when you combine computers", cfg.models.filter((m) => m.forRooms)), ...group("Lighter models, for laptops and Chromebooks", cfg.models.filter((m) => !m.forRooms)));
+const picked = (n) => document.querySelector(`input[name=${n}]:checked`).value;
+let choseLock = false; for (const i of document.querySelectorAll("input[name=lock]")) i.onchange = () => { choseLock = true; };
+function mode() {
+  const split = !!picked("mode"); $("trust").hidden = !split;
+  $("models").replaceChildren(...(split ? group("Models to split", roomModels.filter((m) => m.split)) : [...group("Bigger models, for strong graphics cards", cfg.models.filter((m) => m.forRooms)), ...group("Lighter models, for laptops and Chromebooks", cfg.models.filter((m) => !m.forRooms))]));
+  if (split) document.querySelector("input[name=model]").checked = true;
+  if (!choseLock) document.querySelector(`input[name=lock][value="${split ? 1 : ""}"]`).checked = true; // only a suggestion
+}
+for (const i of document.querySelectorAll("input[name=mode]")) i.onchange = mode;
+mode();
 const show = (on) => { $("create").hidden = !on; $("open").hidden = on; if (on) $("name").focus(); };
 $("open").onclick = () => show(true); $("cancel").onclick = () => show(false);
 let token;
 $("create").onsubmit = async (e) => {
   e.preventDefault(); $("err").textContent = ""; $("go").disabled = true;
-  const pick = (n) => document.querySelector(`input[name=${n}]:checked`).value;
   try {
-    const r = await api("", { method: "POST", body: { name: $("name").value, model: pick("model"), locked: !!pick("lock"), turnstile: token } });
+    const r = await api("", { method: "POST", body: { name: $("name").value, model: picked("model"), locked: !!picked("lock"), turnstile: token } });
     saveRoom({ id: r.id, name: r.room.name, code: r.code ?? undefined, ownerKey: r.ownerKey }); location.href = `/${location.search}#${r.id}`;
   } catch (err) { $("err").textContent = err.message; $("go").disabled = false; }
 };

@@ -25,6 +25,12 @@ export type Limits = { [K in keyof typeof LIMITS]: number };
 export const LOCKED_LIMITS: Partial<Limits> = { perIpPerMin: 120, perConnPerMin: 20, maxInflightPerIp: 32, maxWorkersPerIp: 40, maxClientsPerIp: 40 };
 
 /**
+ * One model split across computers is slow, and an answer waits when a computer leaves, so everything gets longer.
+ * There is only one copy of the model, so there is nowhere to retry.
+ */
+export const SPLIT_LIMITS: Partial<Limits> = { queueTimeoutMs: 300_000, firstTokenTimeoutMs: 300_000, jobTimeoutMs: 900_000, maxRetries: 0 };
+
+/**
  * The key for per-IP limits. One IPv6 home gets at least 2^64 addresses (a "/64") and can use a new one
  * for every request, so the whole block counts as one visitor.
  */

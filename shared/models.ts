@@ -11,6 +11,8 @@ export interface ModelInfo {
   forRooms?: boolean;
   ramGB: number; vramMB: number; downloadGB: number;
   about: string;
+  /** Too big for one ordinary computer: a room's computers each hold some of its layers. See shared/split.ts. */
+  split?: boolean;
   /** Reasoning model: writes its thinking, then </think>, then the answer. */
   thinks?: boolean;
   /** Replace the defaults in limits.ts for a model whose answers are longer. */
@@ -27,4 +29,14 @@ export const MODELS: ModelInfo[] = [
   { id: "Qwen3.5-9B-q4f16_1-MLC", label: "Qwen3.5 9B", forRooms: true, ramGB: 16, vramMB: 6433, downloadGB: 5.1, about: "The strongest one here. One or two gaming PCs can run it for the whole room." },
   { id: "Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC", label: "Qwen2.5 Coder 7B", forRooms: true, ramGB: 16, vramMB: 5107, downloadGB: 4.3, about: "Made for writing and fixing code. Good for a coding club or class." },
 ];
+/**
+ * Only for split rooms. The ids match web/split/models.js, which says where the files are. vramMB is a rough total
+ * for the whole group; the group works out the exact number from the model file when it loads.
+ */
+export const SPLIT_MODELS: ModelInfo[] = [
+  { id: "qwen3-8b", label: "Qwen3 8B", split: true, ramGB: 8, vramMB: 6_144, downloadGB: 5, about: "The easiest one to split. Two laptops with 4 GB of graphics memory each should be able to hold it." },
+  { id: "qwen3-14b", label: "Qwen3 14B", split: true, ramGB: 8, vramMB: 11_264, downloadGB: 9, about: "Bigger than anything the full-copy rooms run. Should take about three computers with 4 GB each." },
+  { id: "qwen3-32b", label: "Qwen3 32B", split: true, ramGB: 16, vramMB: 22_528, downloadGB: 19.8, about: "The biggest one. Takes several gaming PCs, and expect it to be very slow." },
+];
+export const ALL_MODELS: ModelInfo[] = [...MODELS, ...SPLIT_MODELS];
 export const SYSTEM_PROMPT = "You are a helpful assistant. Keep answers concise and plain text.";
