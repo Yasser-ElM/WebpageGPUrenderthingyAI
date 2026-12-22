@@ -2,6 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { Directory } from "../../shared/directory.js";
 import { LIMITS, SlidingWindow } from "../../shared/limits.js";
 import { MODELS } from "../../shared/models.js";
+import type { Session } from "../../shared/hub.js";
+import type { Member, RolesState } from "../../shared/introducer.js";
 import { handleOps } from "../../shared/ops.js";
 import { jsonLogger } from "../../shared/log.js";
 import { MAX_ROOMS, ROOM_CREATE_PER_HOUR, ROOM_ID_RE, ROOM_IDLE_MS, Room, card, handleRooms, newRoom, refuse, type Fail, type RoomCard, type RoomInfo, type RoomLive, type RoomRecord, type RoomReport } from "../../shared/rooms.js";
@@ -58,6 +60,7 @@ export default {
       },
       info: async (id, code) => (await room(id).roomInfo(code, ip)) as RoomInfo | Fail,
       setLock: async (id, ownerKey, locked) => (await room(id).lockRoom(ownerKey, locked)) as { ok: true; code: string | null } | Fail,
+      setLaptops: async (id, ownerKey, laptops) => (await room(id).setLaptops(ownerKey, laptops)) as { ok: true; code: null } | Fail,
       remove: async (id, ownerKey) => (await room(id).removeRoom(ownerKey, !!env.ADMIN_TOKEN && ownerKey === env.ADMIN_TOKEN)) as { ok: true } | Fail,
     });
     if (r) return new Response(r.body, { status: r.status, headers: r.headers });
@@ -71,21 +74,37 @@ const NO_ROOM: Fail = { ok: false, code: "no_room" };
  * One class, two uses: the instance named "main" is the Directory, and "room:<id>" is a room, where
  * WebSockets terminate. Live state is in memory. Stored: a room's record (name, model, hashes, dates),
  * and in "main" one card per room for the list.
+ *
+ * A room run by its laptops only needs this object to introduce tabs and approve a take-over, so its
+ * sockets use hibernation: the object sleeps between messages, and what it must remember is stored
+ * (the roles) or attached to each socket (the member).
  */
 export class HubDO extends DurableObject<Env> {
   private room: Room | null = null;
+  private sessions = new Map<WebSocket, Session>(); // sockets that may outlive this object
   private dir?: Promise<Directory>;
   private roomQuota = new SlidingWindow(ROOM_CREATE_PER_HOUR, 3600_000);
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       const rec = await ctx.storage.get<RoomRecord>("room");
-      if (rec?.model) this.room = this.open(rec);
+      if (rec?.model) {
+        this.room = this.open(rec, await ctx.storage.get<RolesState>("roles"));
+        for (const ws of ctx.getWebSockets()) this.adopt(ws);
+      }
       else if (rec) await this.wipe(); // a private cluster from before rooms existed: its invite link no longer works
     });
   }
   private async wipe(): Promise<void> { await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); }
-  private open(rec: RoomRecord): Room {
+  /** Sets up a hibernating socket, both when it opens and when this object wakes up again. */
+  private adopt(ws: WebSocket): Session {
+    const { ip, member } = ws.deserializeAttachment() as { ip: string; member?: Member };
+    const s = this.room!.connect(ws, ip, member); this.sessions.set(ws, s); return s;
+  }
+  webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): void { this.sessions.get(ws)?.message(typeof data === "string" ? data : ""); }
+  webSocketClose(ws: WebSocket): void { this.sessions.get(ws)?.close(); this.sessions.delete(ws); }
+  webSocketError(ws: WebSocket): void { this.webSocketClose(ws); }
+  private open(rec: RoomRecord, roles?: RolesState): Room {
     const main = this.env.HUB.getByName("main"), secret = this.env.TURNSTILE_SECRET;
     return new Room(rec, {
       save: async (r) => {
@@ -95,6 +114,8 @@ export class HubDO extends DurableObject<Env> {
       // A lost report is harmless: the next one follows within 20 s.
       report: (r) => { this.ctx.waitUntil(main.reportRoom(rec.id, r).catch(() => {})); },
       log: jsonLogger(),
+      roles, saveRoles: (s) => this.ctx.storage.put("roles", s),
+      saveMember: (conn, member) => { const ws = conn as WebSocket; ws.serializeAttachment({ ...ws.deserializeAttachment(), member }); },
       verifyHuman: secret ? (token, ip) => verifyTurnstile(secret, token, ip) : undefined,
     });
   }
@@ -104,7 +125,7 @@ export class HubDO extends DurableObject<Env> {
     return (this.dir ??= (async () => {
       // Sign-in and credits were removed: delete the accounts they left behind.
       for (const t of ["account", "passkey", "session", "challenge"]) this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${t}`);
-      return new Directory((await this.ctx.storage.list<RoomCard>({ prefix: "card:" })).values());
+      return new Directory((await this.ctx.storage.list<RoomCard>({ prefix: "card:" })).values(), Date.now, [...await this.ctx.storage.list<RoomReport["live"]>({ prefix: "live:" })].map(([k, l]): [string, RoomLive] => [k.slice(5), l]));
     })());
   }
   async listRooms() { return (await this.directory()).list(); }
@@ -112,9 +133,9 @@ export class HubDO extends DurableObject<Env> {
     if ((await this.directory()).size >= MAX_ROOMS) return "full";
     const now = Date.now(); this.roomQuota.sweep(now); return this.roomQuota.take(ip, now) ? "rate_limited" : null;
   }
-  async putRoom(c: RoomCard): Promise<void> { (await this.directory()).put(c); await this.ctx.storage.put(`card:${c.id}`, c); }
-  async dropRoom(id: string): Promise<void> { (await this.directory()).delete(id); await this.ctx.storage.delete(`card:${id}`); }
-  async reportRoom(id: string, r: RoomReport): Promise<void> { (await this.directory()).report(id, r); }
+  async putRoom(c: RoomCard): Promise<void> { (await this.directory()).put(c); await this.ctx.storage.put(`card:${c.id}`, c); if (!c.laptops) await this.ctx.storage.delete(`live:${c.id}`); }
+  async dropRoom(id: string): Promise<void> { (await this.directory()).delete(id); await this.ctx.storage.delete([`card:${id}`, `live:${id}`]); }
+  async reportRoom(id: string, r: RoomReport): Promise<void> { (await this.directory()).report(id, r); if (r.steady) await this.ctx.storage.put(`live:${id}`, r.live); }
 
   // ---------- "room:<id>": called by the Worker over RPC ----------
   async createRoom(rec: RoomRecord): Promise<void> {
@@ -125,6 +146,7 @@ export class HubDO extends DurableObject<Env> {
   }
   async roomInfo(code: string | undefined, ip: string): Promise<RoomInfo | Fail> { return this.room ? this.room.info(code, ip) : NO_ROOM; }
   async lockRoom(ownerKey: string | undefined, locked: boolean) { return this.room ? this.room.setLock(ownerKey, locked) : NO_ROOM; }
+  async setLaptops(ownerKey: string | undefined, laptops: boolean) { return this.room ? this.room.setLaptops(ownerKey, laptops) : NO_ROOM; }
   async removeRoom(ownerKey: string | undefined, admin: boolean) { return this.room ? this.room.remove(ownerKey, admin) : NO_ROOM; }
   /** Deletes a room nobody has used for 7 days; otherwise looks again in a day. */
   async alarm(): Promise<void> {
@@ -138,10 +160,16 @@ export class HubDO extends DurableObject<Env> {
       return r ? new Response(r.body, { status: r.status, headers: r.headers }) : new Response("not found", { status: 404 });
     }
     const [client, server] = Object.values(new WebSocketPair());
+    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    if (this.room?.card.laptops) {
+      this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong")); // answered without waking
+      this.ctx.acceptWebSocket(server); server.serializeAttachment({ ip }); this.adopt(server);
+      return new Response(null, { status: 101, webSocket: client });
+    }
     server.accept();
     const conn = { send: (d: string) => server.send(d), close: (c?: number, r?: string) => server.close(c, r) };
     if (!this.room) { refuse(conn); return new Response(null, { status: 101, webSocket: client }); }
-    const session = this.room.hub.connect(conn, request.headers.get("CF-Connecting-IP") ?? "unknown");
+    const session = this.room.connect(conn, ip);
     server.addEventListener("message", (e) => session.message(typeof e.data === "string" ? e.data : ""));
     server.addEventListener("close", () => session.close());
     server.addEventListener("error", () => session.close());

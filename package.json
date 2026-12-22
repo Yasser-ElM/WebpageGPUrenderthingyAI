@@ -6,9 +6,11 @@
   "scripts": {
     "start": "tsx server/src/index.ts --self-host --open",
     "start:server": "tsx server/src/index.ts --self-host",
+    "build": "tsx scripts/build.ts",
     "dev": "tsx server/src/index.ts",
     "dev:cf": "wrangler dev",
     "deploy": "wrangler deploy",
+    "takeover": "tsx scripts/takeover.ts",
     "loadtest": "tsx scripts/loadtest.ts",
     "smoke": "tsx scripts/smoke.ts",
     "test": "tsx --test shared/*.test.ts server/src/*.test.ts",

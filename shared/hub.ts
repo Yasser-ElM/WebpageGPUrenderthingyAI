@@ -19,6 +19,8 @@ export interface HubOptions {
   limits?: Partial<Limits>;
   /** The only model this hub runs. Without it, every model in models.ts is allowed. */
   model?: string;
+  /** Runs in a laptop of the room, not on the server: `ip` is then a member id, and chat users may ask for the devices. */
+  inRoom?: boolean;
   /** Called when devices come or go, and every few seconds while anyone is connected, plus once after the last one leaves. */
   onChange?: () => void;
 }
@@ -130,14 +132,14 @@ export class Hub {
   devices() {
     const now = this.now();
     return [
-      ...[...this.workers.values()].map((w) => ({ id: w.id, name: w.name, model: w.model, state: !isHealthy(w, now) ? "silent" as const : w.inflight > 0 ? "busy" as const : "idle" as const, served: w.served, latencyMs: w.served ? Math.round(w.latencyMs) : null })),
+      ...[...this.workers.values()].map((w) => ({ id: w.id, name: w.name, model: w.model, state: !isHealthy(w, now) ? "silent" as const : w.inflight > 0 ? "busy" as const : "idle" as const, served: w.served, latencyMs: w.served ? Math.round(w.latencyMs) : null, ...(this.opts.inRoom && { member: w.peer.ip }) })),
       ...[...this.sleepers.values()].map(({ since: _since, ...s }) => ({ ...s, latencyMs: null })),
     ];
   }
   get connected(): number { return this.peers.size; }
   /** Tell everyone why, then disconnect them (room locked, room deleted). */
-  closeAll(code: string, message: string): void {
-    for (const p of [...this.peers]) { this.send(p, { type: "error", code, message }); this.drop(p, 1008, code); }
+  closeAll(code: string, message: string, extra: object = {}): void {
+    for (const p of [...this.peers]) { this.send(p, { type: "error", code, message, ...extra }); this.drop(p, 1008, code); }
   }
   prometheus(): string {
     const s = this.status();
@@ -228,6 +230,7 @@ export class Hub {
   private clientMsg(peer: Peer, m: any): void {
     const c = peer.client!;
     if (m.type === "cancel") { if (c.job) this.cancelJob(c.job, "cancelled"); return; }
+    if (m.type === "devices" && this.opts.inRoom) return this.send(peer, { type: "devices", devices: this.devices() });
     if (m.type !== "chat") return;
     this.metrics.inc("chat_requests");
     const err = (code: string, message: string, extra: object = {}) => {

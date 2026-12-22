@@ -22,8 +22,11 @@ export function createSharer({ room, model, code, onState }) {
     // Browsers slow down a hidden page's timers to one a minute, which looks like a lost device. A worker's timers keep time.
     clock = new Worker(URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${TICK})`], { type: "text/javascript" })));
     clock.onmessage = tick;
-    net = connectRoom({ id: room.id, hello: () => ({ type: "hello", role: "worker", model: model.id, code: code(), name, tab }), onMessage, onChange: () => { if (!on()) return; if (net.ready) idle(); else if (s.phase !== "asleep") set("away", "Lost the connection. Trying again..."); } });
+    if (room.laptops) await offer(true);
+    net = connectRoom({ room, hello: () => ({ type: "hello", role: "worker", model: model.id, code: code(), name, tab }), onMessage, onChange: () => { if (!on() || !net) return; if (net.ready) idle(); else if (s.phase !== "asleep") set("away", "Lost the connection. Trying again..."); } });
   }
+  /** In a room run by its laptops, a computer that helps may also be asked to be the Matchmaker. */
+  const offer = async (yes) => { try { (await import("/laptops.js")).offer(room, yes); } catch { /* could not load: this computer still answers */ } };
   function tick() {
     const now = Date.now(), slept = now - last > GAP; last = now; if (!net) return;
     if (slept) { asleep(); net.reset(); return; } // the old connection is dead even if it looks open
@@ -32,7 +35,7 @@ export function createSharer({ room, model, code, onState }) {
   function onMessage(m) {
     if (m.type === "job") answer(m);
     else if (m.type === "cancel") { cancelled.add(m.id); engine.interrupt(m.id); }
-    else if (m.type === "error") { const text = m.message; if (FATAL.has(m.code)) stop().then(() => set("off", text)); }
+    else if (m.type === "error") { if (m.code === "mode_changed" && m.laptops) offer(true); const text = m.message; if (FATAL.has(m.code)) stop().then(() => set("off", text)); }
   }
   async function answer(m) {
     busy++; idle();
@@ -48,7 +51,7 @@ export function createSharer({ room, model, code, onState }) {
   async function stop() {
     if (!on()) return;
     set("off", "Stopped. This computer is no longer helping.");
-    clock?.terminate(); net?.stop(); net = clock = undefined;
+    clock?.terminate(); net?.stop(); net = clock = undefined; if (room.laptops) offer(false);
     await engine.unload(); try { await wake?.release(); } catch { /* already released */ }
   }
   document.addEventListener("visibilitychange", () => { if (on() && !document.hidden) keepAwake(); }); // released whenever the tab is hidden

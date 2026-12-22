@@ -148,7 +148,7 @@ test("rooms API: routes, auth header, and bad input", async () => {
   const backend: RoomBackend = {
     list: async () => [],
     create: async (o) => { const r = await newRoom(o); return r ? { ok: true, room: card(r.record), code: r.code, ownerKey: "o" } : { ok: false, code: "bad_model" }; },
-    info: async (id, k) => (mine(id) ? room.info(k, "1.1.1.1") : none), setLock: async (id, k, l) => (mine(id) ? room.setLock(k, l) : none), remove: async (id, k) => (mine(id) ? room.remove(k) : none),
+    info: async (id, k) => (mine(id) ? room.info(k, "1.1.1.1") : none), setLock: async (id, k, l) => (mine(id) ? room.setLock(k, l) : none), setLaptops: async (id, k, l) => (mine(id) ? room.setLaptops(k, l) : none), remove: async (id, k) => (mine(id) ? room.remove(k) : none),
   };
   const call = async (method: string, pathname: string, secret?: string, body = "", contentType: string | null = "application/json") => {
     const r = await handleRooms({ method, pathname, authorization: secret ? `Bearer ${secret}` : null, contentType, body: async () => body }, backend);

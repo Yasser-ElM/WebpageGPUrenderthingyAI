@@ -78,7 +78,7 @@ function attach(server: http.Server | https.Server): void {
       ws.on("error", () => ws.terminate()); // "close" always follows
       const room = rooms.get(url.searchParams.get("room") ?? "");
       if (!room) return refuse(conn);
-      const s = room.hub.connect(conn, ipOf(req));
+      const s = room.connect(conn, ipOf(req));
       ws.on("message", (d) => s.message(d.toString()));
       ws.on("close", () => s.close());
     });

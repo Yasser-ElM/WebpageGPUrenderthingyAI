@@ -37,6 +37,7 @@ export class RoomStore {
       },
       info: async (id, code) => this.get(id)?.info(code, ip) ?? none,
       setLock: async (id, ownerKey, locked) => this.get(id)?.setLock(ownerKey, locked) ?? none,
+      setLaptops: async (id, ownerKey, laptops) => this.get(id)?.setLaptops(ownerKey, laptops) ?? none,
       remove: async (id, ownerKey) => this.get(id)?.remove(ownerKey, !!adminToken && ownerKey === adminToken) ?? none,
     };
   }

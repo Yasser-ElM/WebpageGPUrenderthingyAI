@@ -29,9 +29,21 @@ export class Introducer {
   readonly state: RolesState;
   private members = new Map<string, { m: Member; conn: IntroConn }>();
   private probes = new Map<string, { timer: ReturnType<typeof setTimeout>; askers: Set<string> }>();
-  constructor(private opts: IntroducerOptions = {}) { this.state = { ...(opts.state ?? { turn: 0 }) }; }
+  constructor(private opts: IntroducerOptions = {}) { 
+    // Without a saved state, count from the clock: a restarted server must not hand out an old turn again.
+    this.state = { ...(opts.state ?? { turn: Math.floor(this.now() / 1000) }) };
+  }
   private now(): number { return (this.opts.now ?? Date.now)(); }
   get size(): number { return this.members.size; }
+  get sharing(): number { return [...this.members.values()].filter((x) => x.m.can).length; }
+  /** Tell everyone why, then disconnect them. A room that starts again elects afresh, with a higher turn. */
+  closeAll(o: { code: string; message: string } & Record<string, unknown>): void {
+    for (const p of this.probes.values()) clearTimeout(p.timer);
+    this.probes.clear();
+    const all = [...this.members]; this.members.clear();
+    this.state.matchmaker = this.state.backup = this.state.absentSince = undefined; this.opts.save?.({ ...this.state });
+    for (const [, { conn }] of all) try { conn.send(JSON.stringify({ type: "error", ...o })); conn.close(1008, o.code); } catch { /* socket gone */ }
+  }
 
   /** Put back a member whose socket outlived a restart of this object. Announces nothing. */
   restore(m: Member, conn: IntroConn): void { this.members.set(m.id, { m, conn }); }

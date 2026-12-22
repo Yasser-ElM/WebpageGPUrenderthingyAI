@@ -12,9 +12,10 @@ const EMPTY: RoomLive = { devices: 0, busy: 0, people: 0, queued: 0, inflight: 0
  */
 export class Directory {
   private cards = new Map<string, RoomCard>();
-  private live = new Map<string, RoomLive & { at: number }>();
+  private live = new Map<string, RoomLive & { at: number; steady?: boolean }>();
   readonly metrics: Metrics;
-  constructor(saved: Iterable<RoomCard> = [], private now: () => number = Date.now) {
+  constructor(saved: Iterable<RoomCard> = [], private now: () => number = Date.now, live: Iterable<[string, RoomLive]> = []) {
+    for (const [id, l] of live) this.live.set(id, { ...l, at: 0, steady: true });
     for (const c of saved) this.cards.set(c.id, c);
     this.metrics = new Metrics(now);
   }
@@ -23,12 +24,12 @@ export class Directory {
   delete(id: string): void { this.cards.delete(id); this.live.delete(id); }
   report(id: string, r: RoomReport): void {
     if (!this.cards.has(id)) return; // deleted meanwhile
-    this.live.set(id, { ...r.live, at: this.now() });
-    this.metrics.merge(r.metrics);
+    this.live.set(id, { ...r.live, at: this.now(), steady: r.steady });
+    if (r.metrics) this.metrics.merge(r.metrics);
   }
   private liveOf(id: string): RoomLive {
-    const l = this.live.get(id); if (!l || this.now() - l.at > STALE_MS) return EMPTY;
-    const { at: _at, ...live } = l; return live;
+    const l = this.live.get(id); if (!l || (!l.steady && this.now() - l.at > STALE_MS)) return EMPTY;
+    const { at: _at, steady: _steady, ...live } = l; return live;
   }
   /** Busiest first, then newest. */
   list(): (RoomCard & RoomLive)[] {

@@ -12,7 +12,8 @@
 <h2>Bring people in</h2><p class="small" id="howto"></p><div class="row"><input type="text" id="link" readonly aria-label="Room address"><button id="copy">Copy</button></div>
 <p id="codeline" hidden>Room code: <b class="code" id="code"></b> <button id="copycode">Copy</button></p>
 <p class="mute small" id="certnote" hidden>Other computers show a certificate warning the first time, because this server made its own certificate. Choose Advanced, then Proceed. They must be on the same network.</p>
-<div id="owner" hidden><h2>Your room</h2><p class="actions"><button id="lock"></button><button id="unlock">Unlock room</button><button id="del" class="danger">Delete room</button></p>
+<div id="owner" hidden><h2>Your room</h2><p class="actions"><button id="lock"></button><button id="unlock">Unlock room</button><button id="mode"></button><button id="del" class="danger">Delete room</button></p>
+<p class="mute small" id="modenote"></p>
 <p class="mute small">Changing the lock disconnects everyone for a moment. These buttons only appear in the browser that made the room. Rooms nobody uses for 7 days are deleted.</p></div></section></header>
 <form id="codeform" class="card" hidden><h2 id="codetitle"></h2><p>Type the room code you got from whoever made this room.</p><div class="row"><input type="text" id="codein" placeholder="ABCD-2345" aria-label="Room code" autocomplete="off" spellcheck="false" autocapitalize="characters"><button class="primary">Join</button></div><p class="err small" id="codeerr" role="alert"></p><p class="small"><a href="/rooms">See other rooms</a></p></form>
 <h1 class="hero" id="hero"></h1>
@@ -50,21 +51,23 @@ $("model").value = cfg.models.some((m) => m.id === prefs.model) ? prefs.model : 
 $("model").hidden = !local; $("model").onchange = () => { setPref("model", $("model").value); };
 const model = () => cfg.models.find((m) => m.id === (local ? $("model").value : room?.model));
 
-let history = [], current = null, net = null, token, sharer = null;
+let history = [], current = null, net = null, token, sharer = null, roles = null, blocked = false;
+const GRACE = 45000, SETTLE = 10000; // how long to wait for a new Matchmaker, and for computers to join it
 const ready = () => local || !!net?.ready;
 function paint() {
   const stats = net?.ready ? net.stats : null, online = stats?.models[0]?.workers ?? 0, people = stats?.people ?? 0;
   $("q").maxLength = local ? LOCAL.chars : cfg.limits.maxPromptChars;
   if (local) $("note").textContent = "Runs on this computer. Your chat never leaves it.";
-  else if (net?.ready && !online && sharer?.state.phase === "off") {
+  else if ((net?.ready ? !online : room?.laptops && roles && !roles.matchmaker) && sharer?.state.phase === "off") {
     const add = el("button", { className: "link", type: "button", textContent: "Add this one" }); add.onclick = askToShare;
     $("note").replaceChildren("No computers are helping in this room yet. ", add, " or ", el("a", { href: "/" + location.search, textContent: "chat on your own" }), ".");
-  } else $("note").textContent = "Don't type anything private: the person whose computer answers could read it.";
+  } else $("note").textContent = room?.laptops ? "Don't type anything private: the people whose computers answer or run this room could read it." : "Don't type anything private: the person whose computer answers could read it.";
   $("send").disabled = !!current || !ready(); $("send").hidden = !!current; $("stop").hidden = !current;
   $("place").disabled = $("model").disabled = !!current;
   $("new").hidden = !!current || $("main").classList.contains("empty");
   if (room) {
-    $("rinfo").textContent = `${model()?.label} · ${online} ${online === 1 ? "computer" : "computers"} helping · ${people} ${people === 1 ? "person" : "people"} here`;
+    const mm = !room.laptops ? "" : roles?.matchmaker && roles.matchmaker === roles.me ? " · This computer is the Matchmaker" : " · Run by our laptops";
+    $("rinfo").textContent = `${model()?.label} · ${online} ${online === 1 ? "computer" : "computers"} helping · ${people} ${people === 1 ? "person" : "people"} here${mm}`;
     const p = sharer?.state.phase ?? "off"; $("power").textContent = p === "off" ? "Add this computer" : "Stop helping"; $("power").className = p === "off" ? "primary" : "";
   }
 }
@@ -103,17 +106,34 @@ const doneNote = (m) => (m.truncated ? "Stopped at the length limit" : m.cancell
 const ask = () => { const sent = Date.now(), cur = current; net.send({ type: "chat", model: cur.model.id, messages: history });
   setTimeout(() => { if (current === cur && !(net?.heard >= sent)) net?.reset(); }, 6000); }; // no reply at all: treat the connection as dead
 function connect() {
-  net = connectRoom({ id: room.id, hello: () => ({ type: "hello", role: "client", turnstile: token, code: saved()?.code }), onMessage, onChange: () => {
-    if (net.ready) { if (!current) status(""); return paint(); }
-    if (current?.remote) fail("The connection dropped. Try again.");
-    status("Reconnecting..."); paint();
+  if (room.laptops) watchRoles();
+  net = connectRoom({ room, hello: () => ({ type: "hello", role: "client", turnstile: token, code: saved()?.code }), onMessage, onChange: () => {
+    if (net.ready) { blocked = false; if (current?.moving) again(current); else if (!current) status(""); return paint(); }
+    if (current?.remote && room.laptops) move(current);
+    else if (current?.remote) fail("The connection dropped. Try again.");
+    if (!blocked) status(room.laptops ? (roles && !roles.matchmaker ? "" : "Connecting to the Matchmaker...") : "Reconnecting..."); paint();
   } });
 }
+/** The Matchmaker laptop went away in the middle of a question: ask the next one the same thing. */
+function move(cur) {
+  cur.text = ""; show(cur);
+  if (!cur.moving) { cur.moving = Date.now(); setTimeout(() => { if (current === cur && cur.moving && !net?.ready) fail("No other laptop took over. Try again in a moment."); }, GRACE); }
+}
+function again(cur) { cur.settle = Date.now() + SETTLE; cur.moving = 0; status("Another laptop took over. Asking again..."); ask(); }
+let watching = false;
+async function watchRoles() {
+  if (watching) return; watching = true;
+  (await import("/laptops.js")).watch((r) => { roles = r; if (room.laptops && !net?.ready && !r.matchmaker && !current) status(""); paint(); if (!$("panel").hidden) poll(); },
+    () => { if (net?.ready || blocked) return; blocked = true; const text = "Can't connect straight to the Matchmaker laptop. This network may block direct connections. Whoever made the room can switch it back to the website in Room info."; if (current) fail(text); else add("err", text); status(""); });
+}
 function onMessage(m) {
+  if (m.type === "devices") return devices(m.devices);
   if (m.type === "stats") { net.stats = m; return paint(); }
   if (m.type === "error" && FATAL.has(m.code)) return shut(m.code, m.message);
+  if (m.type === "error" && m.code === "mode_changed") { if (m.laptops) watchRoles(); setupPanel(); return paint(); }
   if (m.type === "error" && m.code === "room_changed") return; // reconnects by itself
   if (!current?.remote) return;
+  if (m.type === "error" && m.code === "no_workers" && Date.now() < (current.settle ?? 0)) { const cur = current; return void setTimeout(() => { if (current === cur && net?.ready) ask(); }, 500); } // the other computers are still moving over
   if (m.type === "error") fail(m.message);
   else if (m.type === "queued") status(m.retry ? "That computer dropped out, trying another..." : "Waiting for a free computer...");
   else if (m.type === "restart") { current.text = ""; show(current); status("That computer dropped out, starting again on another..."); }
@@ -166,10 +186,11 @@ $("yes").onclick = () => { try { localStorage.setItem("gpushare.device", $("devi
 let watch;
 function devices(list) {
   const row = (cells, tag = "td") => el("tr", {}, ...cells.map((t) => el(tag, { textContent: t })));
+  const job = (d) => (!room?.laptops || !d.member ? "" : d.member === roles?.matchmaker ? " (Matchmaker)" : d.member === roles?.backup ? " (Backup)" : "");
   const STATE = { idle: "Ready", busy: "Answering", asleep: "Paused, tab went to sleep", silent: "Paused, asleep or offline" };
-  $("devices").replaceChildren(...(list.length ? [row(["Name", "State", "Answers", "First word"], "th"), ...list.map((d) => row([d.name, STATE[d.state], d.served, d.latencyMs == null ? "–" : (d.latencyMs / 1000).toFixed(1) + " s"]))] : [row(["None yet. Add this one, or bring people in."])]));
+  $("devices").replaceChildren(...(list.length ? [row(["Name", "State", "Answers", "First word"], "th"), ...list.map((d) => row([d.name + job(d), STATE[d.state], d.served, d.latencyMs == null ? "–" : (d.latencyMs / 1000).toFixed(1) + " s"]))] : [row(["None yet. Add this one, or bring people in."])]));
 }
-async function poll() { clearTimeout(watch); if ($("panel").hidden) return; if (!document.hidden) try { devices((await api("/" + roomId, { secret: saved()?.code })).devices); } catch { /* the chat connection reports problems */ } watch = setTimeout(poll, 4000); }
+async function poll() { clearTimeout(watch); if ($("panel").hidden) return; if (room?.laptops) net?.send({ type: "devices" }); else if (!document.hidden) try { devices((await api("/" + roomId, { secret: saved()?.code })).devices); } catch { /* the chat connection reports problems */ } watch = setTimeout(poll, 4000); }
 $("more").onclick = () => { $("ask").hidden = true; $("panel").hidden = !$("panel").hidden; $("more").setAttribute("aria-expanded", String(!$("panel").hidden)); poll(); };
 function setupPanel() {
   const me = saved(), here = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname), origin = here && cfg.addresses[0] ? cfg.addresses[0] : location.origin;
@@ -177,6 +198,8 @@ function setupPanel() {
   $("howto").textContent = room.locked ? "They can find this room in the list, or open this address. Either way they need the room code." : "They can find this room in the list, or open this address.";
   $("codeline").hidden = !me?.code; $("code").textContent = (me?.code ?? "").replace(/^(\w{4})(\w{4})$/, "$1-$2");
   $("owner").hidden = !me?.ownerKey; $("unlock").hidden = !room.locked; $("lock").textContent = room.locked ? "Get a new code" : "Lock with a code";
+  $("mode").hidden = !room.locked; $("mode").textContent = room.laptops ? "Let the website run this room" : "Let our laptops run this room"; $("mode").disabled = false; twoStep($("mode"), "Reconnect everyone and switch?", async () => { await api(`/${roomId}/${room.laptops ? "site" : "laptops"}`, { method: "POST", secret: saved().ownerKey }); });
+  $("modenote").hidden = !room.locked; $("modenote").textContent = room.laptops ? "One helping laptop is the Matchmaker. If it turns off, another one takes over." : "The website is the Matchmaker now. If your laptops run the room, one of them does that job and another takes over if it turns off. That laptop passes along everyone's chats, and people in the room may see each other's internet address.";
 }
 $("copy").onclick = () => { $("link").select(); copy($("link").value, $("copy")); }; $("copycode").onclick = () => copy($("code").textContent, $("copycode"));
 const relock = (action) => async () => { const { code } = await api(`/${roomId}/${action}`, { method: "POST", secret: saved().ownerKey }); saveRoom({ id: roomId, code: code ?? undefined }); await sharer?.stop(); location.reload(); };

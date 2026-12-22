@@ -8,7 +8,8 @@
 <fieldset><legend>Model</legend><p class="mute small" id="tip">Only computers that add their power have to load it. People who just chat don't.</p><div id="models"></div></fieldset>
 <fieldset><legend>Who can join</legend>
 <label class="check"><input type="radio" name="lock" value="" checked> <span><b>Open.</b> Anyone can walk in.</span></label>
-<label class="check"><input type="radio" name="lock" value="1"> <span><b>Locked.</b> People need a room code. You get one to pass on.</span></label></fieldset>
+<label class="check"><input type="radio" name="lock" value="1"> <span><b>Locked.</b> People need a room code. You get one to pass on.</span></label>
+<label class="check" id="laptopsline" hidden><input type="checkbox" id="laptops"> <span><b>Let our laptops run this room.</b> One helping laptop becomes the Matchmaker, and if it turns off, another takes over. That laptop passes along everyone's chats, and people in the room may see each other's internet address. Some networks block this. You can switch it off later.</span></label></fieldset>
 <div id="turnstile"></div>
 <p class="actions"><button class="primary" id="go">Start the room</button><button type="button" id="cancel">Cancel</button></p>
 <p id="err" class="err small" role="alert"></p></form>
@@ -40,6 +41,7 @@ refresh();
 const group = (title, list) => [el("p", { className: "group", textContent: title }), el("div", { className: "opts" }, ...list.map((m) => el("label", { className: "opt" }, el("input", { type: "radio", name: "model", value: m.id, checked: m === suggested }),
   el("span", {}, el("strong", { textContent: m.label }), el("span", { className: "line", textContent: m.about }), el("span", { className: "line mute small", textContent: needs(m) })))))];
 $("models").append(...group("Bigger models, for when you combine computers", cfg.models.filter((m) => m.forRooms)), ...group("Lighter models, for laptops and Chromebooks", cfg.models.filter((m) => !m.forRooms)));
+for (const r of document.querySelectorAll("input[name=lock]")) r.onchange = () => ($("laptopsline").hidden = !document.querySelector("input[name=lock]:checked").value);
 const show = (on) => { $("create").hidden = !on; $("open").hidden = on; if (on) $("name").focus(); };
 $("open").onclick = () => show(true); $("cancel").onclick = () => show(false);
 let token;
@@ -47,7 +49,7 @@ $("create").onsubmit = async (e) => {
   e.preventDefault(); $("err").textContent = ""; $("go").disabled = true;
   const pick = (n) => document.querySelector(`input[name=${n}]:checked`).value;
   try {
-    const r = await api("", { method: "POST", body: { name: $("name").value, model: pick("model"), locked: !!pick("lock"), turnstile: token } });
+    const r = await api("", { method: "POST", body: { name: $("name").value, model: pick("model"), locked: !!pick("lock"), laptops: !!pick("lock") && $("laptops").checked, turnstile: token } });
     saveRoom({ id: r.id, name: r.room.name, code: r.code ?? undefined, ownerKey: r.ownerKey }); location.href = `/${location.search}#${r.id}`;
   } catch (err) { $("err").textContent = err.message; $("go").disabled = false; }
 };

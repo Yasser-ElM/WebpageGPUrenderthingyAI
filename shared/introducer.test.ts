@@ -10,7 +10,7 @@ class Fake implements IntroConn {
   all(type: string) { return this.got.filter((m) => m.type === type); }
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-function setup(state?: RolesState) {
+function setup(state: RolesState = { turn: 0 }) {
   let t = 1000;
   const saved: RolesState[] = [];
   const intro = new Introducer({ state, now: () => t, probeMs: 20, save: (s) => saved.push(s) });

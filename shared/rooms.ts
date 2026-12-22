@@ -1,5 +1,6 @@
-import { Hub } from "./hub.js";
-import { LOCKED_LIMITS, SlidingWindow, cleanName } from "./limits.js";
+import { Hub, type Conn, type Session } from "./hub.js";
+import { Introducer, type Member, type RolesState } from "./introducer.js";
+import { LIMITS, LOCKED_LIMITS, SlidingWindow, cleanName } from "./limits.js";
 import type { LogFn } from "./log.js";
 import type { MetricsDelta } from "./metrics.js";
 import { MODELS } from "./models.js";
@@ -15,11 +16,11 @@ import type { OpsResult } from "./ops.js";
  *
  * Only SHA-256 hashes of the code and the owner key are stored.
  */
-export interface RoomCard { id: string; name: string; model: string; locked: boolean; createdAt: number }
-export interface RoomRecord { id: string; name: string; model: string; codeHash: string | null; ownerHash: string; createdAt: number; lastUsedAt: number }
+export interface RoomCard { id: string; name: string; model: string; locked: boolean; createdAt: number; /** Its Matchmaker runs on one of its laptops. */ laptops?: true }
+export interface RoomRecord { id: string; name: string; model: string; codeHash: string | null; ownerHash: string; createdAt: number; lastUsedAt: number; laptops?: boolean }
 export interface RoomLive { devices: number; busy: number; people: number; queued: number; inflight: number }
-export interface RoomReport { live: RoomLive; metrics: MetricsDelta }
-export type FailCode = "no_room" | "need_code" | "wrong_code" | "too_many_tries" | "not_owner";
+export interface RoomReport { live: RoomLive; metrics?: MetricsDelta; /** Sent only when something changes, so silence does not mean the room is empty. */ steady?: boolean }
+export type FailCode = "no_room" | "need_code" | "wrong_code" | "too_many_tries" | "not_owner" | "lock_first" | "full_room";
 export type Fail = { ok: false; code: FailCode; room?: RoomCard };
 export type RoomInfo = { ok: true; room: RoomCard; status: ReturnType<Hub["status"]>; devices: ReturnType<Hub["devices"]> };
 
@@ -48,17 +49,19 @@ export async function sha256(s: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
   return [...d].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
+/** A tab's public id in a room run by its laptops. Only the tab that knows the secret can use it. */
+export const memberId = async (secret: string) => (await sha256(secret)).slice(0, 16);
 const hashCode = (id: string, code: string) => sha256(`${id}:${tidy(code)}`);
 
-export interface NewRoom { name?: unknown; model?: unknown; locked?: unknown }
+export interface NewRoom { name?: unknown; model?: unknown; locked?: unknown; laptops?: unknown }
 /** Returns null if the model is not on the list. Without one, the smallest is used. */
 export async function newRoom(o: NewRoom, now = Date.now()): Promise<{ record: RoomRecord; code: string | null; ownerKey: string } | null> {
   const model = o.model === undefined ? MODELS[0].id : MODELS.find((m) => m.id === o.model)?.id;
   if (!model) return null;
   const id = randomToken(9), code = o.locked === true ? newCode() : null, ownerKey = randomToken(16);
-  return { record: { id, name: cleanName(o.name, "Untitled room"), model, codeHash: code && (await hashCode(id, code)), ownerHash: await sha256(ownerKey), createdAt: now, lastUsedAt: now }, code, ownerKey };
+  return { record: { id, name: cleanName(o.name, "Untitled room"), model, codeHash: code && (await hashCode(id, code)), ownerHash: await sha256(ownerKey), createdAt: now, lastUsedAt: now, ...(code && o.laptops === true && { laptops: true }) }, code, ownerKey };
 }
-export const card = (r: RoomRecord): RoomCard => ({ id: r.id, name: r.name, model: r.model, locked: r.codeHash !== null, createdAt: r.createdAt });
+export const card = (r: RoomRecord): RoomCard => ({ id: r.id, name: r.name, model: r.model, locked: r.codeHash !== null, createdAt: r.createdAt, ...(r.laptops && { laptops: true as const }) });
 
 export interface RoomHooks {
   /** null means the record must be deleted. */
@@ -66,17 +69,24 @@ export interface RoomHooks {
   report?(r: RoomReport): unknown;
   log?: LogFn; now?: () => number;
   verifyHuman?: (token: string | undefined, ip: string) => Promise<boolean>;
+  /** Rooms run by their laptops: who is Matchmaker, kept across restarts. */
+  roles?: RolesState; saveRoles?(s: RolesState): unknown;
+  /** Store a member with its socket, for a runtime that sleeps while sockets stay open. */
+  saveMember?(conn: Conn, m: Member): unknown;
 }
 
 /** One room: its Hub plus access control. */
 export class Room {
   hub!: Hub;
+  /** Used instead of the hub when the room's laptops run it. */
+  readonly introducer: Introducer;
   private gone = false;
   private wrong = new SlidingWindow(WRONG_CODES, WRONG_CODES_MS);
   private lastReport = ""; private lastReportAt = 0;
   private now: () => number;
   constructor(private record: RoomRecord, private hooks: RoomHooks) {
     this.now = hooks.now ?? Date.now;
+    this.introducer = new Introducer({ now: this.now, state: hooks.roles, save: hooks.saveRoles, saveMember: hooks.saveMember });
     this.open();
   }
   /** Limits depend on whether the room is locked, so locking and unlocking start a fresh Hub. */
@@ -94,6 +104,56 @@ export class Room {
       onChange: () => this.report(hub),
     });
     this.hub = hub;
+  }
+  /** A new socket. In a room run by its laptops it goes to the Introducer, otherwise to the hub. */
+  connect(conn: Conn, ip: string, member?: Member): Session {
+    let to: Session | undefined, id = member?.id, state: "new" | "checking" | "in" | "closed" = member ? "in" : "new";
+    if (member) this.introducer.restore(member, conn);
+    const refuse = (o: { code: string; message: string } & Record<string, unknown>) => { state = "closed"; try { conn.send(JSON.stringify({ type: "error", ...o })); conn.close(1008, o.code); } catch { /* socket gone */ } };
+    const hello = async (raw: string, m: any, peer: boolean) => {
+      const secret = typeof m?.secret === "string" ? m.secret : "";
+      if (raw.length > LIMITS.maxFrameChars || m?.type !== "hello") return refuse({ code: "bad_request", message: ERRORS.bad_request[1] });
+      const bad = await this.check(typeof m.code === "string" ? m.code : undefined, ip);
+      if (state === "closed") return;
+      if (bad) return refuse({ code: bad, message: ERRORS[bad][1] });
+      if (peer !== !!this.record.laptops) return refuse(this.moved());
+      if (secret.length < 20) return refuse({ code: "bad_request", message: ERRORS.bad_request[1] });
+      const pid = await memberId(secret); await this.touch();
+      if ((state as string) === "closed") return;
+      if (!this.record.laptops) return refuse(this.moved());
+      if (!this.introducer.join(pid, conn)) return refuse({ code: "full_room", message: ERRORS.full_room[1] });
+      id = pid; state = "in"; this.reportLaptops();
+    };
+    return {
+      message: (raw) => {
+        if (to) return to.message(raw);
+        if (state === "in") { if (raw === "ping") conn.send("pong"); else { this.introducer.receive(id!, raw); this.reportLaptops(); } return; }
+        if (state !== "new") return;
+        let m: any; try { m = JSON.parse(raw); } catch { /* the hub or hello() refuses it */ }
+        const peer = m?.role === "peer";
+        if (!this.record.laptops && !peer) { to = this.hub.connect(conn, ip); return to.message(raw); }
+        state = "checking"; hello(raw, m, peer).catch(() => refuse({ code: "internal", message: "Something went wrong. Try again." }));
+      },
+      close: () => { const was = state; state = "closed"; if (to) to.close(); else if (was === "in") { this.introducer.leave(id!, conn); this.reportLaptops(); } },
+    };
+  }
+  private moved() { return { code: "mode_changed", message: ERRORS.mode_changed[1], laptops: !!this.record.laptops }; }
+  /** Let the room's laptops run it, or give the job back to the site. Everyone inside reconnects. */
+  async setLaptops(ownerKey: string | undefined, laptops: boolean): Promise<{ ok: true; code: null } | Fail> {
+    if (!(await this.isOwner(ownerKey))) return { ok: false, code: "not_owner" };
+    if (laptops && this.record.codeHash === null) return { ok: false, code: "lock_first" };
+    if (!!this.record.laptops !== laptops) {
+      this.record = { ...this.record, laptops }; const o = this.moved();
+      this.introducer.closeAll(o); this.hub.closeAll(o.code, o.message, { laptops }); this.lastReport = "";
+      await this.hooks.save(this.record);
+    }
+    return { ok: true, code: null };
+  }
+  private reportLaptops(): void {
+    if (this.gone || !this.hooks.report || !this.record.laptops) return;
+    const live: RoomLive = { devices: this.introducer.sharing, busy: 0, people: this.introducer.size, queued: 0, inflight: 0 }, key = JSON.stringify(live);
+    if (key === this.lastReport) return;
+    this.lastReport = key; this.lastReportAt = this.now(); this.hooks.report({ live, steady: true });
   }
   get card(): RoomCard { return card(this.record); }
 
@@ -129,7 +189,7 @@ export class Room {
     if (!(await this.isOwner(ownerKey))) return { ok: false, code: "not_owner" };
     const code = locked ? newCode() : null, codeHash = code && (await hashCode(this.record.id, code));
     if (this.gone) return { ok: false, code: "no_room" };
-    this.replace({ ...this.record, codeHash });
+    this.replace({ ...this.record, codeHash, ...(!locked && { laptops: false }) }); // open rooms are always run by the site
     await this.hooks.save(this.record);
     return { ok: true, code };
   }
@@ -137,7 +197,7 @@ export class Room {
   private replace(record: RoomRecord): void {
     const old = this.hub, changed = record.codeHash !== this.record.codeHash, code = record.codeHash !== null ? "need_code" : "room_changed";
     this.record = record; if (!changed) return;
-    this.open(); old.closeAll(code, ERRORS[code][1]); this.report(old);
+    this.open(); old.closeAll(code, ERRORS[code][1]); this.introducer.closeAll({ code, message: ERRORS[code][1] }); this.report(old);
   }
   async remove(ownerKey?: string, admin = false): Promise<{ ok: true } | Fail> {
     if (!admin && !(await this.isOwner(ownerKey))) return { ok: false, code: "not_owner" };
@@ -151,18 +211,18 @@ export class Room {
   }
   /** Deletes the room if nobody has used it for ROOM_IDLE_MS. */
   async expireIfIdle(): Promise<boolean> {
-    if (this.hub.connected > 0) { await this.touch(); return false; }
+    if (this.hub.connected + this.introducer.size > 0) { await this.touch(); return false; }
     if (this.now() - this.record.lastUsedAt < ROOM_IDLE_MS) return false;
     await this.destroy();
     return true;
   }
   private async destroy(): Promise<void> {
     this.gone = true;
-    this.hub.closeAll("no_room", "This room was deleted.");
+    this.hub.closeAll("no_room", "This room was deleted."); this.introducer.closeAll({ code: "no_room", message: "This room was deleted." });
     await this.hooks.save(null);
   }
   private report(hub: Hub): void {
-    if (this.gone || !this.hooks.report) return;
+    if (this.gone || !this.hooks.report || this.record.laptops) return;
     const s = this.hub.status(), live: RoomLive = { devices: s.workers.healthy, busy: s.workers.busy, people: s.clients, queued: s.queueDepth, inflight: s.inflight };
     const key = JSON.stringify([live, hub.metrics.counters, hub.metrics.errorsByCode]);
     if (key === this.lastReport && this.now() - this.lastReportAt < REPORT_EVERY_MS) return;
@@ -177,6 +237,7 @@ export interface RoomBackend {
   create(o: NewRoom, turnstile: unknown): Promise<{ ok: true; room: RoomCard; code: string | null; ownerKey: string } | { ok: false; code: "rate_limited" | "human_check" | "full" | "bad_model" }>;
   info(id: string, code?: string): Promise<RoomInfo | Fail>;
   setLock(id: string, ownerKey: string | undefined, locked: boolean): Promise<{ ok: true; code: string | null } | Fail>;
+  setLaptops(id: string, ownerKey: string | undefined, laptops: boolean): Promise<{ ok: true; code: null } | Fail>;
   remove(id: string, ownerKey?: string): Promise<{ ok: true } | Fail>;
 }
 
@@ -186,6 +247,9 @@ const ERRORS = {
   wrong_code: [403, "That code didn't work. Check it with whoever made the room."],
   too_many_tries: [429, "Too many wrong codes. Wait 10 minutes and try again."],
   room_changed: [409, "The room's lock was changed. Joining again..."],
+  mode_changed: [409, "The room is switching Matchmaker. Joining again..."],
+  lock_first: [409, "Lock the room first. Only locked rooms can be run by their own laptops."],
+  full_room: [503, "This room is full."],
   not_owner: [403, "Only the browser that made this room can do that."],
   rate_limited: [429, "Too many new rooms from your network. Try again later."],
   human_check: [403, "Human check failed. Reload the page."],
@@ -201,6 +265,8 @@ const ERRORS = {
  * GET    /api/rooms/:id          Bearer code        -> room, live status, devices
  * POST   /api/rooms/:id/lock     Bearer ownerKey    -> {code}  (also replaces an old code)
  * POST   /api/rooms/:id/unlock   Bearer ownerKey
+ * POST   /api/rooms/:id/laptops  Bearer ownerKey   the room's laptops run it (locked rooms only)
+ * POST   /api/rooms/:id/site     Bearer ownerKey   the site runs it again
  * DELETE /api/rooms/:id          Bearer ownerKey, or the site's ADMIN_TOKEN
  * Returns null for any other path.
  */
@@ -217,7 +283,7 @@ export async function handleRooms(req: { method: string; pathname: string; autho
     let b: any;
     try { b = JSON.parse(await req.body()); } catch { return fail("bad_request"); }
     if (!b || typeof b !== "object") return fail("bad_request");
-    const r = await backend.create({ name: b.name, model: b.model, locked: b.locked }, b.turnstile);
+    const r = await backend.create({ name: b.name, model: b.model, locked: b.locked, laptops: b.laptops }, b.turnstile);
     return r.ok ? json(201, { room: r.room, id: r.room.id, code: r.code, ownerKey: r.ownerKey }) : fail(r.code);
   }
   const [id, action, ...rest] = req.pathname.slice("/api/rooms/".length).split("/");
@@ -226,6 +292,7 @@ export async function handleRooms(req: { method: string; pathname: string; autho
   if (action === undefined && req.method === "GET") { const r = await backend.info(id, secret); return r.ok ? json(200, r) : fail(r.code, r.room && { room: r.room }); }
   if (action === undefined && req.method === "DELETE") { const r = await backend.remove(id, secret); return r.ok ? json(200, { ok: true }) : fail(r.code); }
   if ((action === "lock" || action === "unlock") && req.method === "POST") { const r = await backend.setLock(id, secret, action === "lock"); return r.ok ? json(200, { code: r.code }) : fail(r.code); }
+  if ((action === "laptops" || action === "site") && req.method === "POST") { const r = await backend.setLaptops(id, secret, action === "laptops"); return r.ok ? json(200, { ok: true }) : fail(r.code); }
   return fail("bad_method");
 }
 

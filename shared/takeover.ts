@@ -6,7 +6,8 @@
  * Pages use `open()` in place of `new WebSocket()`. On a take-over that socket closes, and the
  * page's normal reconnect opens a new one, which leads to the new Matchmaker.
  */
-import type { Hub, Session } from "./hub.js";
+import { Hub, type Session } from "./hub.js";
+import { LOCKED_LIMITS } from "./limits.js";
 
 /** One stream inside a direct connection. */
 export interface Channel { send(data: string): void; close(): void; onmessage?: (data: string) => void; onclose?: () => void }
@@ -20,6 +21,12 @@ export interface Roles { turn: number; matchmaker: string | null; backup: string
 export interface PeerRoomOptions {
   id: string;
   connect: () => IntroSocket;
+  /** What to say first on every connection to the Introducer. */
+  hello?: () => object;
+  /** The Introducer refused us. Every open socket hears the same message, then closes. */
+  onrefused?: (m: { code: string; message: string }) => void;
+  /** A clock that browsers do not slow down in hidden tabs. Defaults to setInterval. */
+  every?: (run: () => void, ms: number) => () => void;
   makeLink: MakeLink;
   makeHub: () => Hub;
   onroles?: (r: Roles, me: string) => void;
@@ -49,35 +56,38 @@ interface Tie { link: Link; open: boolean; mine: boolean }
 
 export class PeerRoom {
   roles: Roles = { turn: 0, matchmaker: null, backup: null };
-  private intro?: IntroSocket; private introUp = false; private backoff = 500; private retry: ReturnType<typeof setTimeout> | undefined;
+  private intro?: IntroSocket; private introUp = false; private joined = false; private backoff = 500; private retry: ReturnType<typeof setTimeout> | undefined;
   private ties = new Map<string, Tie>();
   private heard = new Map<string, number>(); // last sign of life from the Matchmaker and Backup
   private misses = 0;
   private sockets = new Set<RoomSocket>();
   private hub?: Hub; private sessions = new Set<() => void>();
   private can = false; private stopped = false;
-  private timer: ReturnType<typeof setInterval>; private lastTick = Date.now(); private pingAt = Date.now(); private pingDue = 0;
+  private unclock: () => void; private lastTick = Date.now(); private pingAt = Date.now(); private pingDue = 0;
   private beatMs: number; private silentMs: number;
 
   constructor(private o: PeerRoomOptions) {
     this.beatMs = o.beatMs ?? 2_000; this.silentMs = o.silentMs ?? 8_000;
-    this.timer = setInterval(() => this.tick(), this.beatMs);
+    const every = o.every ?? ((run, ms) => { const t = setInterval(run, ms); return () => clearInterval(t); });
+    this.unclock = every(() => this.tick(), this.beatMs);
     this.dial();
   }
   get isMatchmaker(): boolean { return this.roles.matchmaker === this.o.id; }
 
   /** Offer to be Matchmaker, or stop offering. Pages do this while they share. */
-  setCan(value: boolean): void { this.can = value; this.tell({ type: "can", value }); }
+  setCan(value: boolean): void { this.can = value; if (this.joined) this.tell({ type: "can", value }); }
   open(): RoomSocket {
     const s = new RoomSocket((x) => this.sockets.delete(x));
     this.sockets.add(s); queueMicrotask(() => this.attach(s));
     return s;
   }
+  /** The browser is about to freeze this tab: hand over now, and join again when it wakes. */
+  nap(): void { this.tell({ type: "bye" }); }
   /** Leave for good. Saying goodbye lets the Backup take over at once. */
   stop(): void {
     if (this.stopped) return;
     this.tell({ type: "bye" }); this.stopped = true;
-    clearInterval(this.timer); clearTimeout(this.retry!);
+    this.unclock(); clearTimeout(this.retry!);
     this.stepDown();
     for (const s of [...this.sockets]) s.end();
     for (const id of [...this.ties.keys()]) this.cut(id);
@@ -89,12 +99,12 @@ export class PeerRoom {
   private dial(): void {
     if (this.stopped) return;
     const ws = (this.intro = this.o.connect());
-    ws.onopen = () => { if (ws !== this.intro) return; this.introUp = true; this.backoff = 500; this.pingAt = Date.now(); this.pingDue = 0; if (this.can) this.tell({ type: "can", value: true }); };
+    ws.onopen = () => { if (ws !== this.intro) return; this.introUp = true; this.backoff = 500; this.pingAt = Date.now(); this.pingDue = 0; if (this.o.hello) this.tell(this.o.hello()); };
     ws.onmessage = (e: { data: string }) => { if (ws === this.intro) this.fromIntro(String(e.data)); };
     ws.onclose = () => { if (ws === this.intro) this.redial(); };
   }
   private redial(): void {
-    const old = this.intro; this.intro = undefined; this.introUp = false;
+    const old = this.intro; this.intro = undefined; this.introUp = this.joined = false;
     try { old?.close(); } catch { /* already closed */ }
     if (this.stopped) return;
     clearTimeout(this.retry!); this.retry = setTimeout(() => this.dial(), this.backoff); this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF);
@@ -103,8 +113,16 @@ export class PeerRoom {
     this.pingDue = 0;
     if (raw === PONG) return;
     let m: any; try { m = JSON.parse(raw); } catch { return; }
-    if (m.type === "alive?") this.tell({ type: "alive" });
-    else if (m.type === "roles") this.setRoles({ turn: m.turn, matchmaker: m.matchmaker, backup: m.backup });
+    if (m.type === "error") {
+      this.introUp = false;
+      for (const s of [...this.sockets]) s.onmessage?.({ data: raw });
+      this.stop(); this.o.onrefused?.(m);
+    }
+    else if (m.type === "alive?") this.tell({ type: "alive" });
+    else if (m.type === "roles") {
+      if (!this.joined) { this.joined = true; if (this.can) this.tell({ type: "can", value: true }); } // the first roles message means we are in
+      this.setRoles({ turn: m.turn, matchmaker: m.matchmaker, backup: m.backup });
+    }
     else if (m.type === "note") this.note(m.from, m.data);
     else if (m.type === "still_there") {
       // It is on, but our direct connection to it is not working: build a new one.
@@ -210,3 +228,6 @@ export class PeerRoom {
     }
   }
 }
+
+/** The Matchmaker for one room, run in a tab. Member ids take the place of IP addresses. */
+export const roomHub = (model: string): Hub => new Hub({ model, limits: LOCKED_LIMITS, inRoom: true });
