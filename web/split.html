@@ -1,0 +1,47 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Split one model</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css">
+<style>#code,#reply,#paste,#invite{width:100%;font:12px/1.4 ui-monospace,monospace;min-height:5rem}#members td:last-child{width:45%}#chat{margin-top:1.4rem}</style></head><body><main>
+<h1>Split one model <span class="badge">Experiment</span></h1>
+<p class="mute">Each computer holds some of the model's layers, so a group can run a model too big for any one of them. More computers means a bigger model, not a faster one.</p>
+<p id="problem" class="err" role="alert"></p>
+
+<section id="host" hidden>
+  <div class="card">
+    <label class="field" for="model">Model</label><select id="model"></select>
+    <label class="field" for="offer">Graphics memory this computer offers</label><select id="offer"></select>
+    <label class="check"><input type="checkbox" id="smooth" checked><span>Keep this computer smooth. Turn off for faster answers, but everything else may lag.</span></label>
+    <p id="fit" class="mute small"></p>
+    <h2>Computers in the group</h2>
+    <div class="scroll"><table id="members" class="wide"></table></div>
+    <div class="actions" style="margin-top:1rem"><button id="load" class="primary">Load the model</button><button id="add">Invite another computer</button><button id="tab">Open a helper tab here</button></div>
+    <p id="state" class="mute small" role="status"></p>
+  </div>
+  <div id="inviting" class="card" hidden>
+    <h2>1. Send this link to the other computer</h2><textarea id="code" readonly aria-label="Invite link"></textarea>
+    <div class="actions"><button id="copy">Copy link</button></div>
+    <h2>2. Paste the reply code it shows</h2><textarea id="paste" aria-label="Reply code"></textarea>
+    <div class="actions"><button id="connect" class="primary">Connect</button><button id="cancel">Cancel</button></div>
+    <p class="mute small">Only invite people you trust. A helper could send back wrong numbers, and the two computers can see each other's internet address.</p>
+  </div>
+</section>
+
+<section id="helper" hidden>
+  <div class="card">
+    <h2>Help run a model</h2>
+    <p>This computer will download some of the model's layers and run them for the person who invited you. Keep this tab open.</p>
+    <label class="field" for="lend">Graphics memory to offer</label><select id="lend"></select>
+    <label class="check"><input type="checkbox" id="hsmooth" checked><span>Keep this computer smooth. Turn off for faster answers, but everything else may lag.</span></label>
+    <div id="need" hidden><label class="field" for="invite">Invite link or code</label><textarea id="invite"></textarea></div>
+    <div class="actions" style="margin-top:1rem"><button id="join" class="primary">Join</button><button id="leave" hidden>Leave</button></div>
+    <div id="replying" hidden><h2>Send this reply code back</h2><textarea id="reply" readonly></textarea><div class="actions"><button id="copyreply">Copy code</button></div></div>
+    <p id="hstate" class="mute" role="status"></p><progress id="hbar" max="1" hidden></progress>
+  </div>
+</section>
+<section id="chat" hidden>
+  <p id="private" class="mute small"></p>
+  <div id="thread" aria-live="polite"></div>
+  <form id="form" class="row"><input id="text" type="text" aria-label="Message" placeholder="Ask something" autocomplete="off" maxlength="2000"><button id="send" class="primary">Send</button><button id="stop" type="button" hidden>Stop</button></form>
+  <p id="speed" class="mute small"></p>
+</section>
+<p class="mute small"><a id="swap" href="/split?help">Help with someone else's model instead</a></p>
+</main><script type="module" src="/split/page.js"></script></body></html>
