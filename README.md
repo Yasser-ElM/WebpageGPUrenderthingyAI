@@ -13,6 +13,7 @@ Each computer that helps runs the whole model. More computers means more people 
 ```
 chat tab --WebSocket--> matchmaker for that room (Cloudflare Durable Object: queue, balancer, limits) --WebSocket--> helping tabs (WebLLM on GPU)
 ```
+Questions and answers are sealed between the two tabs, so the matchmaker carries boxes it can't open: `docs/SEALED_CHATS.md`.
 Diagram: `docs/diagram.svg`. Live status page: `/status`.
 
 ## Run your own server
@@ -37,7 +38,7 @@ Your browser opens at `http://localhost:8080`: start a room and open its address
 The old addresses `/share`, `/donate`, `/devices` and `/cluster` lead to `/rooms`.
 
 ## Rooms
-- **Room code:** 8 characters, such as `ABCD-2345`. Only a hash is stored. After 10 wrong codes in 10 minutes, a network has to wait.
+- **Room code:** 12 characters, such as `ABCD-2345-WXYZ`, made in the owner's browser. The site never receives it, only a value worked out from it, and stores a hash of that. The code also protects the room's chats (`docs/SEALED_CHATS.md`). After 10 wrong codes in 10 minutes, a network has to wait.
 - **Whoever made the room** can lock it, unlock it, get a new code or delete it, from the browser they made it in. Clearing that browser's data loses this.
 - **Everyone can see** each room's name, model, lock and how busy it is, in the list.
 - **Clean-up:** rooms unused for 7 days are deleted. A site holds 500 at most.
@@ -56,7 +57,7 @@ npm run dev                      # http://localhost:8080
 
 WebGPU only works on `localhost` or HTTPS. For a second laptop, use `npm start` (see above) or the deployed site.
 
-`npm test` runs the unit tests (90). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
+`npm test` runs the unit tests (104). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
 `npm run dev:cf` runs the real Cloudflare Worker locally (needs `wrangler`, installed by `npm install`).
 
 ## Deploy to Cloudflare (free plan)
@@ -76,8 +77,9 @@ Each room is its own Durable Object, holding its WebSockets in memory, and one m
 
 ## Safety built in
 - Model output is rendered with `textContent` only (no HTML injection).
-- Clients cannot send system prompts. Only `user`/`assistant` turns are accepted and a fixed system prompt is added.
-- Limits (in `shared/limits.ts`): 2,000 prompt characters, 12 turns, 400 output tokens and 4,000 characters (2,048 and 12,000 for DeepSeek, set in `shared/models.ts`), 12 requests/min per IP, 8/min per connection, 2 in-flight per IP, 4 helping tabs and 6 chat tabs per IP and room, 16 KB per message, queue cap and timeouts.
+- Chats are sealed end to end (ECDH, HKDF, AES-GCM). The matchmaker refuses unsealed ones. Tests play a dishonest matchmaker (`shared/sealed.test.ts`).
+- The helping computer accepts only `user`/`assistant` turns and adds a fixed system prompt.
+- Limits (in `shared/limits.ts`): 2,000 prompt characters and 12 turns (checked by the helping computer), 400 output tokens and 4,000 characters (2,048 and 12,000 for DeepSeek, set in `shared/models.ts`), 12 requests/min per IP, 8/min per connection, 2 in-flight per IP, 4 helping tabs and 6 chat tabs per IP and room, 16 KB per message, queue cap and timeouts.
 - A helping tab may only run its room's model, which comes from a fixed list (`shared/models.ts`).
 - WebSocket Origin check on Cloudflare. Prompts, replies and IP addresses are never logged or stored. Logs and `/api/status` hold only ids, counts and timings (a unit test checks that logging cannot leak prompt text).
 - Each room has its own matchmaker, so chats, queues and limits never mix. Locked rooms have higher per-IP limits, because a home or classroom shares one address.
@@ -86,7 +88,8 @@ Each room is its own Durable Object, holding its WebSockets in memory, and one m
 - A computer whose tab went to sleep is shown as "Paused, tab went to sleep" and gets no chats until it wakes up.
 
 ## Honest limitations
-- Helping computers are untrusted. A modified page can read chats or return junk. Never send sensitive data.
+- Helping computers are untrusted. The one that answers can read the chat or return junk. Never send sensitive data.
+- Sealing protects chats on the way, but the page that does it comes from the site, so you still trust whoever runs it. In open rooms a dishonest site could swap keys. See `docs/SEALED_CHATS.md`.
 - Rate limiting is per IP and room, in memory. Shared IPs (schools, VPNs) share a limit.
 - The small and medium models (1B-2B) are weak: fine for chat and short writing, poor at hard reasoning and facts.
 - DeepSeek R1 7B needs about 5 GB of GPU memory. A 16 GB laptop with integrated graphics shares its RAM with the GPU, but a separate graphics card needs that much memory of its own.

@@ -29,8 +29,10 @@ async function offer(p, gb, name) {
 }
 const until = (p, id, re, timeout = 25_000) => p.waitForFunction(([id, re]) => new RegExp(re).test(document.getElementById(id).textContent), [id, re.source], { timeout });
 const say = async (p, t) => { const n = await p.locator(".msg").count(); await p.waitForSelector("#send:enabled"); await p.fill("#q", t); await p.click("#send"); return n; };
-const reply = async (p, n) => { await p.waitForFunction((n) => document.querySelectorAll(".msg").length >= n + 2 && document.getElementById("stop").hidden, n, { timeout: 60_000 }); return p.locator(".msg").last().innerText(); };
-const words = (p, n) => p.waitForFunction((n) => (document.querySelectorAll(".msg")[1]?.textContent.length ?? 0) > n, n, { timeout: 45_000 });
+const reply = async (p, n) => { await p.waitForFunction((n) => document.querySelectorAll(".msg").length >= n + 2 && document.getElementById("stop").hidden, n, { timeout: 60_000 }); return answerText(p); };
+/** Without the "Sealed" note under it. */
+const answerText = (p) => p.locator(".msg").last().locator(".out").innerText();
+const words = (p, n) => p.waitForFunction((n) => (document.querySelectorAll(".msg")[1]?.querySelector(".out")?.textContent.length ?? 0) > n, n, { timeout: 45_000 });
 /** Two computers that only fit the model together. */
 async function group() {
   const a = await person(), room = await start(a, true), b = await person(); await offer(a, 0.11, "Gaming PC"); await until(a, "sharetext", /needs about .* more from other/); await until(a, "note", /needs about/); check(await a.isDisabled("#send"), "can't ask before the model fits");
@@ -53,7 +55,7 @@ const runs = {
   },
   async leave() {
     const { a, b, room } = await group(), c = await person(), d = await person(); await enter(c, room); await enter(d, room); const n = await say(c, LONG); await words(c, 40); await b.context().close();
-    await until(c, "status", /^Paused/); const kept = await c.locator(".msg").last().innerText(); await shot(c, "paused"); check(true, `paused: ${await c.textContent("#status")}`);
+    await until(c, "status", /^Paused/); const kept = await answerText(c); await shot(c, "paused"); check(true, `paused: ${await c.textContent("#status")}`);
     await offer(d, 0.09, "Replacement"); await words(c, kept.length + 40); await c.click("#stop"); const all = await reply(c, n); check(all.startsWith(kept) && all.length > kept.length, `carried on from the same word (${kept.length} letters, then ${all.length})`); await close(a, c, d);
   },
   async lead() {
@@ -70,7 +72,7 @@ const runs = {
     // Nobody types a number. Then the lead's graphics card claims to be out of memory while loading, and the room recovers.
     const a = await person(), room = await start(a, true), b = await person(); await enter(b, room); await a.evaluate(() => { const make = GPUDevice.prototype.createBuffer; GPUDevice.prototype.createBuffer = function (d) { if (window.failAt && !--window.failAt) return make.call(this, { ...d, size: 2 ** 45 }); return make.call(this, d); }; });
     await a.click("#power"); await until(a, "spare", /can contribute about [\d.]+ GB/); await a.evaluate(() => { window.failAt = 30; }); await a.click("#yes"); await until(a, "sharetext", /Waiting for a chat/); check(await a.evaluate(() => window.failAt === 0), "the lead ran out of memory once, and loaded anyway with a smaller part");
-    const story = async (p) => { const n = await say(p, LONG); await p.waitForFunction((n) => document.querySelectorAll(".msg")[n + 1]?.textContent.length > 150, n, { timeout: 45_000 }); await p.click("#stop"); return (await reply(p, n)).slice(0, 150); }, one = await story(b);
+    const story = async (p) => { const n = await say(p, LONG); await p.waitForFunction((n) => document.querySelectorAll(".msg")[n + 1]?.querySelector(".out")?.textContent.length > 150, n, { timeout: 45_000 }); await p.click("#stop"); return (await reply(p, n)).slice(0, 150); }, one = await story(b);
     await offer(b, null, "Second"); await until(b, "sharetext", /runs layers/); check(true, "a second computer joins with its own estimate and gets a part"); await a.context().close();
     // Compared alone against alone: splitting rounds the numbers sent, which can tip a close call between two words.
     await until(b, "sharetext", /Waiting for a chat/, 40_000); await b.click("#new"); const two = await story(b); check(one === two, `the same answer as a computer that never ran out of memory: ${JSON.stringify(one === two ? one : [one, two])}`); await close(b);
@@ -81,7 +83,7 @@ const runs = {
     const parts = async (n) => { await a.waitForFunction((n) => (document.getElementById("devices").textContent.match(/Layers/g) ?? []).length === n, n, { timeout: 40_000 }); return (await a.locator("#devices").innerText()).replaceAll(/\s+/g, " "); }; await a.click("#more"); check(/Layers 1 to 30 of 30/.test(await parts(1)), "alone, one computer runs the whole model");
     const n = await say(c, LONG); await words(c, 40); await c.evaluate(() => { let last = performance.now(); window.gap = 0; new MutationObserver(() => { const t = performance.now(); window.gap = Math.max(window.gap, t - last); last = t; }).observe(document.getElementById("thread"), { childList: true, subtree: true, characterData: true }); });
     await offer(b, 0.3, "Second"); await until(b, "sharetext", /runs layers/, 45_000); await words(c, 260); check(/Layers 1 to 30 of 30/.test(await parts(1)), "a second one joins and gets ready while an answer is being written, and nothing changes yet");
-    const kept = await c.locator(".msg").last().innerText(); await c.click("#stop"); const all = await reply(c, n); check(all.startsWith(kept), `the answer never noticed: ${all.length} letters, longest pause ${((await c.evaluate(() => window.gap)) / 1000).toFixed(1)} s`); check(true, `once nobody is being answered, they share: ${await parts(2)}`);
+    const kept = await answerText(c); await c.click("#stop"); const all = await reply(c, n); check(all.startsWith(kept), `the answer never noticed: ${all.length} letters, longest pause ${((await c.evaluate(() => window.gap)) / 1000).toFixed(1)} s`); check(true, `once nobody is being answered, they share: ${await parts(2)}`);
     await a.evaluate(() => { window.phases = []; new MutationObserver(() => phases.push([performance.now(), document.getElementById("sharetext").textContent])).observe(document.getElementById("sharetext"), { childList: true }); });
     await offer(d, 0.3, "Third"); check(true, `a third joins: ${await parts(3)}`); await until(a, "sharetext", /Waiting for a chat/); check(/Paris/.test(await reply(c, await say(c, "What is the capital of France?"))), "and it still answers"); check(true, `the switch took ${await a.evaluate(() => { const i = phases.findLastIndex((x) => /Loading/.test(x[1])); let f = i; while (f > 0 && /Loading/.test(phases[f - 1][1])) f--; return i < 0 ? 0 : Math.round(phases[i + 1][0] - phases[f][0]); })} ms`); await shot(a, "three-computers");
     await d.click("#power"); check(true, `one leaves: ${await parts(2)}`); await until(a, "sharetext", /Waiting for a chat/); check(/Rome/.test(await reply(c, await say(c, "What is the capital of Italy?"))), "and it answers again"); await close(a, b, c, d);

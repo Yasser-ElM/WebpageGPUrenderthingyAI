@@ -4,16 +4,23 @@
 <p><strong>This is a student project. The text below is a plain-language draft, not legal advice. The site owner should review and edit it before launch.</strong></p>
 <h2>How it works</h2>
 <p>In a room, your chat goes through this site's matchmaker to the browser of someone who added their computer, where the AI model runs. The answer comes back the same way.</p>
+<h2>Sealed chats</h2>
+<p>Your browser locks each question before sending it, with a key that only the computer picked to answer can open. The answer is locked on the way back. The matchmaker passes these locked boxes on and has no key for them, so this site, its owner and Cloudflare can't read them on the way.</p>
+<p>There are limits, and you should know them:</p>
+<ul><li>The computer that answers has to read your question, so its owner could too.</li>
+<li>The code that does the locking comes from this site. Whoever controls the site could change it, so you are trusting the page you load. The code is public.</li>
+<li>In a locked room, the room code is part of the lock and the site never receives the code, so the site can't put a computer of its own in between. In an open room a dishonest site could. To check, compare the safety code under an answer with the one on the screen of the computer that gave it.</li>
+<li>The site still sees that you are chatting, when, in which room, your IP address, and roughly how much is said.</li></ul>
 <h2>Running it on your own</h2>
 <p>If you choose "This computer only", the model runs in your own browser. Your chats are not sent to this site or to anyone else. The model files come from Hugging Face and the WebLLM library from a CDN, and those services see the download.</p>
 <h2>What the person helping can see</h2>
-<p>Their browser receives your chat and writes the answer, so they (or someone running a modified page) could read both. Do not send personal, confidential or sensitive information.</p>
+<p>Their browser receives your chat and writes the answer, so they (or someone running a modified page) could read both. Sealing doesn't change that. Do not send personal, confidential or sensitive information.</p>
 <h2>Split rooms</h2>
 <p>In a split room, one computer leads. It receives the chats of everyone in the room and writes the answers. The other computers only get numbers, but a skilled person could work out parts of a chat from them. Everyone's chat is kept separate, and nobody sees anyone else's on their screen. The computers helping connect to each other directly, so the people running them can see each other's IP addresses. Finding a route uses a Cloudflare server (STUN), which sees those addresses too. People who only chat are not part of these connections.</p>
 <h2>What this site stores</h2>
-<p>There are no accounts, and the site sets no cookies. Chats are held in memory only while an answer is being written, and are not saved to disk or logs. Your IP address is used in memory to limit abuse. Cloudflare, which hosts the site, processes connection data under its own policies. If Turnstile is turned on, Cloudflare checks that you are human.</p>
+<p>There are no accounts, and the site sets no cookies. Chats pass through as locked boxes. They are not kept, and are not saved to disk or logs. Your IP address is used in memory to limit abuse. Cloudflare, which hosts the site, processes connection data under its own policies. If Turnstile is turned on, Cloudflare checks that you are human.</p>
 <h2>Rooms</h2>
-<p>A room's name, its model, how many computers and people are in it, and whether it is locked are shown to everyone. People inside can also see the names given to the computers helping. The site stores each room's name, model, when it was made and last used, and one-way hashes of its room code and owner key. Rooms unused for 7 days are deleted, and whoever made a room can delete it at any time.</p>
+<p>A room's name, its model, how many computers and people are in it, and whether it is locked are shown to everyone. People inside can also see the names given to the computers helping. The site stores each room's name, model, when it was made and last used, and one-way hashes of its owner key and of a value your browser works out from the room code. The site never receives the code itself, unless the room was locked before chats were sealed (those codes have 8 characters). Rooms unused for 7 days are deleted, and whoever made a room can delete it at any time.</p>
 <p>Your browser remembers the rooms you joined, including their codes. Clearing this site's data in your browser removes them.</p>
 <h2>Adding your computer</h2>
 <p>This uses your graphics chip, power and data. It only starts when you press the button, and you can stop at any time. In a room that splits one big model, the page first tests your graphics chip for a few seconds to see how much memory is free and how fast it is. The people in the room can see the memory estimate. Model files are kept in your browser's cache. Chats are not moderated and may contain offensive content.</p>

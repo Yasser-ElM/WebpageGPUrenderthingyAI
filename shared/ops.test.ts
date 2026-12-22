@@ -2,22 +2,23 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Hub, type Conn } from "./hub.js";
 import { MODELS } from "./models.js";
+import { KEY, box, question } from "./fake.js";
 import { Histogram, Metrics, toPrometheus } from "./metrics.js";
 import { jsonLogger, redact } from "./log.js";
 import { handleOps } from "./ops.js";
 
 const M = MODELS[0].id;
 class Fake implements Conn {
-  got: any[] = []; closed = false;
-  send(d: string) { this.got.push(JSON.parse(d)); }
+  got: any[] = []; closed = false; asks = "hi"; answer = (_m: any) => {};
+  send(d: string) { const m = JSON.parse(d); this.got.push(m); if (m.type === "routed") this.answer(m); }
   close() { this.closed = true; }
   last(type: string) { return [...this.got].reverse().find((m) => m.type === type); }
 }
 // Without verifyHuman, hello is handled synchronously, so no await is needed.
-const open = (hub: Hub, ip: string, hello: object) => { const c = new Fake(); const s = hub.connect(c, ip); s.message(JSON.stringify(hello)); return { c, s }; };
+const open = (hub: Hub, ip: string, hello: object) => { const c = new Fake(); const s = hub.connect(c, ip); c.answer = (m) => s.message(JSON.stringify(question(m, c.asks))); s.message(JSON.stringify({ key: KEY, ...hello })); return { c, s }; };
 const worker = (hub: Hub, ip: string) => open(hub, ip, { type: "hello", role: "worker", model: M });
 const client = (hub: Hub, ip = "9.9.9.9") => open(hub, ip, { type: "hello", role: "client" });
-const chat = (x: { s: { message(r: string): void } }, text = "secret prompt text") => x.s.message(JSON.stringify({ type: "chat", model: M, messages: [{ role: "user", content: text }] }));
+const chat = (x: { c: Fake; s: { message(r: string): void } }, text = "secret prompt text") => { x.c.asks = text; x.s.message(JSON.stringify({ type: "chat", model: M })); };
 const send = (x: { s: { message(r: string): void } }, o: object) => x.s.message(JSON.stringify(o));
 
 test("histogram quantiles and prometheus buckets", () => {
@@ -49,7 +50,7 @@ test("prometheus output is well formed", () => {
 
 test("logger emits one JSON line and redacts prompt-bearing fields", () => {
   const lines: string[] = []; const log = jsonLogger((l) => lines.push(l), () => 0);
-  log("info", "x", { job: "a", text: "hello", messages: [1], ip: "1.2.3.4", n: 2 });
+  log("info", "x", { job: "a", text: "hello", messages: [1], box: "x", access: "x", ip: "1.2.3.4", n: 2 });
   const o = JSON.parse(lines[0]); assert.deepEqual(o, { ts: "1970-01-01T00:00:00.000Z", level: "info", event: "x", job: "a", n: 2 });
   assert.deepEqual(redact({ content: "x", keep: 1 }), { keep: 1 });
 });
@@ -57,9 +58,9 @@ test("logger emits one JSON line and redacts prompt-bearing fields", () => {
 test("hub never logs prompt text or IPs, and status reflects activity", () => {
   const lines: string[] = []; const hub = new Hub({ log: jsonLogger((l) => lines.push(l)) });
   const w = worker(hub, "1.1.1.1"); const c = client(hub, "8.8.8.8"); chat(c, "my secret prompt");
-  const job = w.c.last("job"); send(w, { type: "delta", id: job.id, text: "secret reply" }); send(w, { type: "done", id: job.id, tokensPerSec: 4 });
+  const job = w.c.last("job"); send(w, { type: "delta", id: job.id, box: box("secret reply") }); send(w, { type: "done", id: job.id, tokensPerSec: 4 });
   const all = lines.join("\n"); assert.ok(all.includes("job_done") && all.includes("worker_joined"));
-  for (const bad of ["my secret prompt", "secret reply", "1.1.1.1", "8.8.8.8"]) assert.ok(!all.includes(bad), bad);
+  for (const bad of ["my secret prompt", "secret reply", box("my secret prompt"), box("secret reply"), KEY, "1.1.1.1", "8.8.8.8"]) assert.ok(!all.includes(bad), bad);
   const s = hub.status(); assert.equal(s.workers.healthy, 1); assert.equal(s.requests.completed, 1); assert.equal(s.requests.total, 1);
   assert.equal(s.latencyMs.request.count, 1); assert.equal(s.queueDepth, 0);
   assert.ok(!JSON.stringify(s).includes("8.8.8.8")); w.s.close(); c.s.close();
@@ -72,7 +73,7 @@ test("worker error before first token retries on a different donor", () => {
   send(w1, { type: "error", id: j1.id });
   const j2 = w2.c.last("job"); assert.ok(j2, "retried on w2"); assert.equal(c.c.last("error"), undefined);
   assert.equal(hub.status().requests.failovers, 1);
-  send(w2, { type: "delta", id: j2.id, text: "ok" }); send(w2, { type: "done", id: j2.id }); assert.ok(c.c.last("done"));
+  send(w2, { type: "delta", id: j2.id, box: box("ok") }); send(w2, { type: "done", id: j2.id }); assert.ok(c.c.last("done"));
   w1.s.close(); w2.s.close(); c.s.close();
 });
 
@@ -86,19 +87,19 @@ test("a failed job is not retried on the donor that failed it", () => {
 test("worker error mid-stream restarts the answer on another donor; a second failure is surfaced", () => {
   const hub = new Hub(); const w1 = worker(hub, "1.1.1.1"); const w2 = worker(hub, "2.2.2.2"); const c = client(hub); chat(c);
   const [first, other] = w1.c.last("job") ? [w1, w2] : [w2, w1]; const j = first.c.last("job");
-  send(first, { type: "delta", id: j.id, text: "a" }); send(first, { type: "error", id: j.id });
+  send(first, { type: "delta", id: j.id, box: box("a") }); send(first, { type: "error", id: j.id });
   assert.ok(c.c.last("restart"), "client told to discard partial text"); const j2 = other.c.last("job"); assert.ok(j2);
   assert.equal(hub.status().requests.failovers, 1); assert.equal(hub.metrics.counters.failovers_mid_stream, 1);
-  send(other, { type: "delta", id: j2.id, text: "b" }); send(other, { type: "error", id: j2.id }); // retries exhausted
+  send(other, { type: "delta", id: j2.id, box: box("b") }); send(other, { type: "error", id: j2.id }); // retries exhausted
   assert.equal(c.c.last("error").code, "worker_error"); assert.equal(hub.status().errorsByCode.worker_error, 1);
   w1.s.close(); w2.s.close(); c.s.close();
 });
 
 test("donor dies mid-answer: answer restarts elsewhere and completes", () => {
   const hub = new Hub(); const w1 = worker(hub, "1.1.1.1"); const c = client(hub); chat(c); const w2 = worker(hub, "2.2.2.2");
-  send(w1, { type: "delta", id: w1.c.last("job").id, text: "par" }); w1.s.close();
+  send(w1, { type: "delta", id: w1.c.last("job").id, box: box("par") }); w1.s.close();
   assert.ok(c.c.last("restart")); const j = w2.c.last("job"); assert.ok(j);
-  send(w2, { type: "delta", id: j.id, text: "full" }); send(w2, { type: "done", id: j.id });
+  send(w2, { type: "delta", id: j.id, box: box("full") }); send(w2, { type: "done", id: j.id });
   assert.ok(c.c.last("done")); assert.equal(c.c.last("error"), undefined); w2.s.close(); c.s.close();
 });
 

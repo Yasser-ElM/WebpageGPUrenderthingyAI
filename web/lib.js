@@ -36,3 +36,15 @@ export function fitHistory(history, maxChars, maxPairs = 2) {
   }
   return out;
 }
+
+export const SYSTEM_PROMPT = "You are a helpful assistant. Keep answers concise and plain text.";
+export const MAX_TURNS = 12, MAX_PROMPT_CHARS = 2000; // the same numbers as shared/limits.ts
+/** Is this a chat a helping computer should answer? It comes from a stranger, and only that computer can read it, so it has to check. */
+export function checkChat(messages) {
+  if (!Array.isArray(messages) || !messages.length || messages.length > MAX_TURNS) return false;
+  let chars = 0;
+  for (const m of messages) { if ((m?.role !== "user" && m?.role !== "assistant") || typeof m.content !== "string" || !m.content.trim()) return false; chars += m.content.length; }
+  return chars <= MAX_PROMPT_CHARS && messages.at(-1).role === "user";
+}
+/** What the model reads. DeepSeek's model card says not to use a system prompt with R1 models. */
+export const forModel = (messages, thinks) => (thinks ? messages : [{ role: "system", content: SYSTEM_PROMPT }, ...messages]).map(({ role, content }) => ({ role, content }));

@@ -2,7 +2,7 @@
 <title>GPU Share</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body>
 <main class="chat empty" id="main">
 <header id="bar" hidden><div class="top"><div class="what"><b id="rname"></b><span class="mute small" id="rinfo"></span></div><span class="badge" id="rlock"></span><button id="power" class="primary">Add this computer</button><button id="more" aria-expanded="false" aria-controls="panel">Room info</button></div>
-<div id="sharing" hidden><progress id="shareprog" max="1" hidden></progress><p class="small" id="sharetext" role="status"></p></div>
+<div id="sharing" hidden><progress id="shareprog" max="1" hidden></progress><p class="small" id="sharetext" role="status"></p><p class="mute small" id="safety" hidden>Safety code: <b class="safety" id="safetycode"></b>. People you answer can compare it with the one under your answer.</p></div>
 <section class="card" id="ask" hidden><h2>Add this computer's power?</h2><p id="askmodel"></p><p id="spare" role="status" hidden></p>
 <ul id="asklist"><li>While this tab is open, your computer answers chats for everyone in the room.</li><li>You could read those chats, and nobody checks them for offensive content.</li><li>It uses your graphics chip, battery and data. You can stop at any time.</li></ul>
 <label class="field" for="device">Name of this computer, shown in the room</label><input type="text" id="device" maxlength="40" autocomplete="off">
@@ -13,10 +13,11 @@
 <h2>Computers helping</h2><div class="scroll"><table class="wide" id="devices"></table></div>
 <h2>Bring people in</h2><p class="small" id="howto"></p><div class="row"><input type="text" id="link" readonly aria-label="Room address"><button id="copy">Copy</button></div>
 <p id="codeline" hidden>Room code: <b class="code" id="code"></b> <button id="copycode">Copy</button></p>
+<p class="warn small" id="oldcode" hidden>This code was made before chats were sealed, so the site has seen it and new people can't use it. Whoever made the room can get a new one.</p>
 <p class="mute small" id="certnote" hidden>Other computers show a certificate warning the first time, because this server made its own certificate. Choose Advanced, then Proceed. They must be on the same network.</p>
 <div id="owner" hidden><h2>Your room</h2><p class="actions"><button id="lock"></button><button id="unlock">Unlock room</button><button id="del" class="danger">Delete room</button></p>
 <p class="mute small">Changing the lock disconnects everyone for a moment. These buttons only appear in the browser that made the room. Rooms nobody uses for 7 days are deleted.</p></div></section></header>
-<form id="codeform" class="card" hidden><h2 id="codetitle"></h2><p>Type the room code you got from whoever made this room.</p><div class="row"><input type="text" id="codein" placeholder="ABCD-2345" aria-label="Room code" autocomplete="off" spellcheck="false" autocapitalize="characters"><button class="primary">Join</button></div><p class="err small" id="codeerr" role="alert"></p><p class="small"><a href="/rooms">See other rooms</a></p></form>
+<form id="codeform" class="card" hidden><h2 id="codetitle"></h2><p>Type the room code you got from whoever made this room.</p><div class="row"><input type="text" id="codein" placeholder="ABCD-2345-WXYZ" aria-label="Room code" autocomplete="off" spellcheck="false" autocapitalize="characters"><button class="primary">Join</button></div><p class="err small" id="codeerr" role="alert"></p><p class="small"><a href="/rooms">See other rooms</a></p></form>
 <h1 class="hero" id="hero"></h1>
 <div id="thread" aria-live="polite"></div>
 <div class="dock">
@@ -29,7 +30,8 @@
 </div></main>
 <script type="module">
 import { $, api, cfg, copy, el, forgetRoom, message, needs, prefs, roomId, roomModels, saveRoom, savedRooms, setPref, suggested, twoStep } from "/app.js";
-import { fitHistory, splitThinking } from "/lib.js";
+import { fitHistory, forModel, splitThinking } from "/lib.js";
+import { CODE_LENGTH, codeKeys, dashes, newCode, safetyCode, sealQuestion, tidyCode } from "/seal.js";
 import * as engine from "/engine.js";
 import { FATAL, connectRoom } from "/room.js";
 import { humanToken } from "/human.js";
@@ -53,7 +55,7 @@ $("model").value = cfg.models.some((m) => m.id === prefs.model) ? prefs.model : 
 $("model").hidden = !local; $("model").onchange = () => { setPref("model", $("model").value); };
 const model = () => roomModels.find((m) => m.id === (local ? $("model").value : room?.model));
 
-let history = [], current = null, net = null, token, sharer = null;
+let history = [], current = null, net = null, token, sharer = null, keys = null; // keys: what codeKeys() made of the room code
 /** A split room's state: {phase, offeredGB, missingGB, progress}. Nothing for other rooms. */
 const split = () => (net?.ready ? net.stats?.split : null);
 const ready = () => local || (!!net?.ready && (!room?.split || split()?.phase === "ready"));
@@ -71,7 +73,7 @@ function paint() {
   else if (net?.ready && !online && sharer?.state.phase === "off") {
     const add = el("button", { className: "link", type: "button", textContent: "Add this one" }); add.onclick = askToShare;
     $("note").replaceChildren("No computers are helping in this room yet. ", add, " or ", el("a", { href: "/" + location.search, textContent: "chat on your own" }), ".");
-  } else $("note").textContent = v || (room?.split ? "Your chat is separate from everyone else's, but the computer leading this room reads it. Don't type anything private." : "Don't type anything private: the person whose computer answers could read it.");
+  } else $("note").textContent = v || `Sealed before it leaves this page. The computer ${room?.split ? "leading this room" : "that answers"} can read it, and it belongs to someone else, so don't type anything private.`;
   if (current?.remote && room?.split) { if (v) status(`Paused, because a computer left. ${v}`); else if (/^Paused/.test($("status").textContent)) status(""); }
   $("send").disabled = !!current || !ready(); $("send").hidden = !!current; $("stop").hidden = !current;
   $("place").disabled = $("model").disabled = !!current;
@@ -110,13 +112,19 @@ function fail(text) {
   if (current) { current.out.classList.remove("dots"); if (current.text) add("err", text); else { current.el.classList.add("err"); current.out.textContent = text; } history.pop(); current = null; } else add("err", text);
   status(""); paint();
 }
+/** Under each answer: which computer the question was locked for, so two people can check it. */
+function sealedFor(cur, code) {
+  cur.lock?.remove(); cur.el.append(cur.lock = el("details", { className: "sealed small" }, el("summary", { textContent: "Sealed" }), el("p", {}, "Your question was locked so that only the computer with safety code ", el("b", { className: "safety", textContent: code }), " could open it. That computer shows the same code on its own screen while it helps. ",
+    keys?.key ? "The room code is mixed into the lock too, so the site can't put its own computer in between." : "Without a room code, comparing the two codes is the only way to be sure nobody swapped the lock on the way.")));
+}
 const doneNote = (m) => (m.truncated ? "Stopped at the length limit" : m.cancelled ? "Stopped" : m.tokensPerSec ? `${m.tokensPerSec.toFixed(1)} tokens a second` : "");
 
 // ---- the room ----
-const ask = () => { const sent = Date.now(), cur = current; net.send({ type: "chat", model: cur.model.id, messages: history });
+/** Asks for a computer. The question itself is only sealed and sent once one is picked, see hear(). */
+const ask = () => { const sent = Date.now(), cur = current; net.send({ type: "chat", model: cur.model.id });
   setTimeout(() => { if (current === cur && !(net?.heard >= sent)) net?.reset(); }, 6000); }; // no reply at all: treat the connection as dead
 function connect() {
-  net = connectRoom({ id: room.id, before: prove, hello: () => ({ type: "hello", role: "client", turnstile: token, code: saved()?.code }), onMessage, onChange: () => {
+  net = connectRoom({ id: room.id, before: prove, hello: () => ({ type: "hello", role: "client", turnstile: token, code: keys?.access }), onMessage, onChange: () => {
     if (net.ready) { if (!current) status(""); return paint(); }
     if (current?.remote) fail("The connection dropped. Try again.");
     status("Reconnecting..."); paint();
@@ -125,14 +133,30 @@ function connect() {
 function onMessage(m) {
   if (m.type === "stats") { net.stats = m; return paint(); }
   if (m.type === "error" && FATAL.has(m.code)) return shut(m.code, m.message);
-  if (m.type === "error" && m.code === "room_changed") return; // reconnects by itself
-  if (!current?.remote) return;
+  if (m.type === "error" && m.code === "room_changed") return keys?.key ? unlocked() : undefined; // otherwise it reconnects by itself
+  const cur = current; if (!cur?.remote) return;
+  // One at a time and in order, because opening a box takes a moment.
+  cur.turn = (cur.turn ?? Promise.resolve()).then(() => (current === cur ? hear(cur, m) : undefined)).catch(() => {
+    if (current !== cur) return; net?.send({ type: "cancel" }); fail("Part of this answer didn't open with your key, so it was thrown away. It may have been changed on the way. Try again.");
+  });
+}
+async function hear(cur, m) {
   if (m.type === "error") fail(m.message);
   else if (m.type === "queued") status(room.split ? "Waiting for your turn..." : m.retry ? "That computer dropped out, trying another..." : "Waiting for a free computer...");
   else if (m.type === "restart") { current.text = ""; show(current); status("That computer dropped out, starting again on another..."); }
-  else if (m.type === "routed") status("");
-  else if (m.type === "delta") { current.text += m.text; show(current); }
-  else if (m.type === "done") finish(doneNote(m), m);
+  else if (m.type === "routed") {
+    let s, code; try { s = await sealQuestion({ helper: m.key, room: roomId, roomKey: keys?.key, messages: history }); code = await safetyCode(m.key); }
+    catch (err) { if (current === cur) { net?.send({ type: "cancel" }); fail(`Your question couldn't be sealed, so it wasn't sent. ${err?.message ?? ""}`); } return; }
+    if (current !== cur) return;
+    cur.open = s.open; net?.send({ type: "question", to: m.to, key: s.key, box: s.box }); sealedFor(cur, code); status("");
+  } else if (m.type === "delta") {
+    const { t } = await cur.open(m.box); if (current !== cur) return;
+    cur.text += String(t).slice(0, Math.max(0, (cur.model.maxOutputChars ?? cfg.limits.maxOutputChars) - cur.text.length)); show(cur);
+  } else if (m.type === "done") {
+    if (m.cancelled) return finish(doneNote(m), m);
+    const end = m.box ? await cur.open(m.box) : null; if (current !== cur) return;
+    if (end?.end) finish(doneNote({ ...m, truncated: end.truncated }), { ...m, truncated: end.truncated }); else finish("This answer was cut off before its end", { ...m, truncated: true });
+  }
 }
 /** The matchmaker will not let us in, or not any more. */
 function shut(code, text) {
@@ -142,18 +166,28 @@ function shut(code, text) {
   sharer?.stop(); $("bar").hidden = true; for (const x of ["dock", "thread"]) (document.querySelector("." + x) ?? $(x)).hidden = true; $("hero").hidden = true;
   $("codetitle").textContent = `${room?.name ?? "This room"} is locked`; $("codeform").hidden = false; $("codeerr").textContent = code === "need_code" ? "" : text; $("codein").focus();
 }
-$("codeform").onsubmit = async (e) => { e.preventDefault(); const code = $("codein").value.replace(/\s/g, "").toUpperCase(); if (code) await enter(code); };
+$("codeform").onsubmit = async (e) => { e.preventDefault(); const code = tidyCode($("codein").value); if (!code) return;
+  if (code.length !== CODE_LENGTH) return void ($("codeerr").textContent = `Room codes have ${CODE_LENGTH} letters and numbers. A shorter one is from before chats were sealed, so whoever made the room has to get a new one.`); // never sent: a code with a bit missing would give the rest away
+  await enter(code); };
 
 async function enter(code) {
   let info;
-  try { info = await api("/" + roomId, { secret: code }); }
+  try { keys = code ? await codeKeys(code) : null; } catch (err) { return shut("wrong_code", err.message); }
+  try { info = await api("/" + roomId, { secret: keys?.access }); }
   catch (err) { room = err.room ?? room; if (err.code) return shut(err.code, err.message); status("Can't reach the site. Trying again..."); return void setTimeout(() => enter(code), 4000); }
+  if (keys?.key && !info.room.locked) return unlocked();
   room = info.room; room.split = !!model()?.split; saveRoom({ id: room.id, name: room.name, code: room.locked ? code : undefined });
   document.title = room.name; $("rname").textContent = room.name; $("rlock").textContent = room.locked ? "Locked" : "Open"; $("rlock").className = "badge" + (room.locked ? "" : " ok");
   if (![...$("place").options].some((o) => o.value === room.id)) $("place").options[0].after(el("option", { value: room.id, textContent: `Room: ${room.name}` })); $("place").value = room.id;
   $("codeform").hidden = true; for (const x of [$("bar"), document.querySelector(".dock"), $("thread"), $("hero")]) x.hidden = false;
-  sharer ??= (room.split ? (await import("/split-room.js")).createSplitSharer : createSharer)({ room, model: model(), code: () => saved()?.code, onState });
+  sharer ??= (room.split ? (await import("/split-room.js")).createSplitSharer : createSharer)({ room, model: model(), keys: () => keys, onState });
   setupPanel(); devices(info.devices); connect(); paint(); $("q").focus();
+}
+/** We hold a code, but the site says there is no lock any more. Going along with that quietly would let the site turn the protection off. */
+function unlocked() {
+  net?.stop(); net = null; clearTimeout(watch); current = null; sharer?.stop();
+  message("This room isn't locked any more", "Whoever made it may have unlocked it. Chats are still sealed, but without a room code the site could put its own computer in between, and anyone can walk in.");
+  const go = el("button", { type: "button", textContent: "Join it as an open room" }); go.onclick = () => { saveRoom({ id: roomId, code: undefined }); location.reload(); }; document.querySelector("main").append(" ", go);
 }
 /** People walking into an open room prove they are human, again on every reconnect. Knowing a room code is proof enough. */
 async function prove() {
@@ -163,7 +197,7 @@ async function prove() {
 }
 
 // ---- adding this computer ----
-function onState(s) { $("sharing").hidden = !s.text; $("sharetext").textContent = s.text + (s.served && s.phase !== "off" ? ` Answers given: ${s.served}.` : ""); $("shareprog").hidden = s.progress === null; $("shareprog").value = s.progress ?? 0; $("sharetext").classList.toggle("warn", s.phase === "asleep" || s.phase === "away"); paint(); }
+function onState(s) { if (!$("sharing")) return; $("sharing").hidden = !s.text; $("safety").hidden = !s.safety || s.phase === "off"; $("safetycode").textContent = s.safety ?? ""; $("sharetext").textContent = s.text + (s.served && s.phase !== "off" ? ` Answers given: ${s.served}.` : ""); $("shareprog").hidden = s.progress === null; $("shareprog").value = s.progress ?? 0; $("sharetext").classList.toggle("warn", s.phase === "asleep" || s.phase === "away"); paint(); }
 function askToShare() {
   const m = model(), ua = navigator.userAgent; let name; try { name = localStorage.getItem("gpushare.device"); } catch { /* blocked */ }
   $("device").value ||= name ?? (/CrOS/.test(ua) ? "Chromebook" : /Windows/.test(ua) ? "Windows PC" : /Mac/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux PC" : "Computer");
@@ -199,17 +233,18 @@ function devices(list) {
   }
   $("devices").replaceChildren(...(list.length ? [row(["Name", "State", "Answers", "First word"], "th"), ...list.map((d) => row([d.name, STATE[d.state], d.served, d.latencyMs == null ? "–" : (d.latencyMs / 1000).toFixed(1) + " s"]))] : [row(["None yet. Add this one, or bring people in."])]));
 }
-async function poll() { clearTimeout(watch); if ($("panel").hidden) return; if (!document.hidden) try { devices((await api("/" + roomId, { secret: saved()?.code })).devices); } catch { /* the chat connection reports problems */ } watch = setTimeout(poll, 4000); }
+async function poll() { clearTimeout(watch); if ($("panel").hidden) return; if (!document.hidden) try { devices((await api("/" + roomId, { secret: keys?.access })).devices); } catch { /* the chat connection reports problems */ } watch = setTimeout(poll, 4000); }
 $("more").onclick = () => { $("ask").hidden = true; $("panel").hidden = !$("panel").hidden; $("more").setAttribute("aria-expanded", String(!$("panel").hidden)); poll(); };
 function setupPanel() {
   const me = saved(), here = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname), origin = here && cfg.addresses[0] ? cfg.addresses[0] : location.origin;
   $("link").value = `${origin}/#${room.id}`; $("certnote").hidden = !(cfg.mode === "self-host" && /^https:.*:\d+$/.test(origin));
   $("howto").textContent = room.locked ? "They can find this room in the list, or open this address. Either way they need the room code." : "They can find this room in the list, or open this address.";
-  $("codeline").hidden = !me?.code; $("code").textContent = (me?.code ?? "").replace(/^(\w{4})(\w{4})$/, "$1-$2");
+  $("codeline").hidden = !me?.code; $("code").textContent = dashes(tidyCode(me?.code ?? "")); $("oldcode").hidden = !me?.code || !!keys?.key;
   $("owner").hidden = !me?.ownerKey; $("unlock").hidden = !room.locked; $("lock").textContent = room.locked ? "Get a new code" : "Lock with a code";
 }
 $("copy").onclick = () => { $("link").select(); copy($("link").value, $("copy")); }; $("copycode").onclick = () => copy($("code").textContent, $("copycode"));
-const relock = (action) => async () => { const { code } = await api(`/${roomId}/${action}`, { method: "POST", secret: saved().ownerKey }); saveRoom({ id: roomId, code: code ?? undefined }); await sharer?.stop(); location.reload(); };
+/** The new code is made here and stays in this browser. The site only gets the value it needs to check people at the door. */
+const relock = (action) => async () => { const code = action === "lock" ? newCode() : undefined; await api(`/${roomId}/${action}`, { method: "POST", secret: saved().ownerKey, body: code && { access: (await codeKeys(code)).access } }); saveRoom({ id: roomId, code }); await sharer?.stop(); location.reload(); };
 twoStep($("lock"), "Disconnect everyone and lock?", relock("lock")); twoStep($("unlock"), "Let anyone in?", relock("unlock"));
 twoStep($("del"), "Delete for everyone?", async () => { await api("/" + roomId, { method: "DELETE", secret: saved().ownerKey }); forgetRoom(roomId); location.href = "/rooms"; });
 
@@ -236,8 +271,7 @@ async function answerHere(cur) {
     }
     if (cur.stopped) return finish("Stopped", { cancelled: true });
     show(cur);
-    const messages = cur.model.thinks ? history : [{ role: "system", content: "You are a helpful assistant. Keep answers clear and in plain text." }, ...history];
-    const r = await engine.generate(cur.model, messages, cur.model.maxOutputTokens ?? LOCAL.tokens, (t) => { cur.text += t; show(cur); }, () => cur.stopped, cur);
+    const r = await engine.generate(cur.model, forModel(history, cur.model.thinks), cur.model.maxOutputTokens ?? LOCAL.tokens, (t) => { cur.text += t; show(cur); }, () => cur.stopped, cur);
     finish(doneNote({ ...r, cancelled: cur.stopped }), { ...r, cancelled: cur.stopped });
   } catch (err) { await engine.unload(); fail(err?.message ?? String(err)); }
 }
@@ -253,7 +287,7 @@ $("f").onsubmit = (e) => {
   if (text.length > max) return status(`Too long: ${text.length} of ${max} characters`);
   history = fitHistory([...history, { role: "user", content: text }], max);
   add("user", text); q.value = ""; grow();
-  const el1 = add("bot", ""), out = el("div", { className: "dots" }); el1.append(out);
+  const el1 = add("bot", ""), out = el("div", { className: "out dots" }); el1.append(out);
   current = { text: "", el: el1, out, model: model(), remote: !local }; paint(); status("");
   if (local) answerHere(current); else ask();
 };

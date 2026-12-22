@@ -20,6 +20,7 @@
 <script type="module">
 import { $, api, cfg, el, forgetRoom, needs, roomModels, saveRoom, savedRooms, suggested } from "/app.js";
 import { humanToken } from "/human.js";
+import { codeKeys, newCode } from "/seal.js";
 const byId = Object.fromEntries(roomModels.map((m) => [m.id, m])), plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // ---- the list ----
@@ -60,8 +61,9 @@ $("create").onsubmit = async (e) => {
   e.preventDefault(); $("err").textContent = ""; $("go").disabled = true;
   try {
     const turnstile = await humanToken($("turnstile"), cfg.turnstileSiteKey);
-    const r = await api("", { method: "POST", body: { name: $("name").value, model: picked("model"), locked: !!picked("lock"), turnstile } });
-    saveRoom({ id: r.id, name: r.room.name, code: r.code ?? undefined, ownerKey: r.ownerKey }); location.href = `/${location.search}#${r.id}`;
+    const code = picked("lock") ? newCode() : undefined; // stays in this browser; the site only gets the value it needs to check people at the door
+    const r = await api("", { method: "POST", body: { name: $("name").value, model: picked("model"), access: code && (await codeKeys(code)).access, turnstile } });
+    saveRoom({ id: r.id, name: r.room.name, code, ownerKey: r.ownerKey }); location.href = `/${location.search}#${r.id}`;
   } catch (err) { $("err").textContent = err.message; $("go").disabled = false; }
 };
 </script></body></html>

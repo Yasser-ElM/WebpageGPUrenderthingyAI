@@ -39,4 +39,3 @@ export const SPLIT_MODELS: ModelInfo[] = [
   { id: "qwen3-32b", label: "Qwen3 32B", split: true, ramGB: 16, vramMB: 22_528, downloadGB: 19.8, about: "The biggest one. Takes several gaming PCs, and expect it to be very slow." },
 ];
 export const ALL_MODELS: ModelInfo[] = [...MODELS, ...SPLIT_MODELS];
-export const SYSTEM_PROMPT = "You are a helpful assistant. Keep answers concise and plain text.";

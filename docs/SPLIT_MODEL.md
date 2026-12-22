@@ -50,7 +50,8 @@ Supported models: Llama-type with ordinary positions (SmolLM2), Qwen2 and Qwen3,
 Whoever starts a room picks "Each runs a full copy" (the default) or "Split one big model". Chats in a split room take the same path as in any other room, through the matchmaker and its limits. Only the answering side is different.
 
 - **One computer leads.** The matchmaker picks the one that can hold the most. It holds the first layers, reads every chat and writes the answers. The other computers are helpers.
-- **Nobody copies codes.** The matchmaker passes the invite and reply codes between the lead and each helper. After that, the numbers go directly between the computers.
+- **Chats are sealed to the lead.** The matchmaker can't read them (`SEALED_CHATS.md`).
+- **Nobody copies codes.** The matchmaker passes the invite and reply codes between the lead and each helper. In a locked room they are sealed with the room code, so it can't put itself in between. After that, the numbers go directly between the computers.
 - **Every chat is separate.** Each question arrives with that person's own conversation, and the model reads only that. Up to four are answered at once, or fewer when memory is tight.
 - **A helper leaves:** answers pause and everyone sees how much memory is missing. When there is enough again, they carry on from the same word.
 - **The lead leaves:** it gets 10 seconds to come back. Then another computer takes over and loads the model again. Answers being written are lost.

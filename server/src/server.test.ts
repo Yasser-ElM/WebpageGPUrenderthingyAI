@@ -10,14 +10,14 @@ import { certificate, lanAddresses } from "./lan.js";
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "gpushare-"));
 
 test("rooms survive a server restart, without the codes being on disk", async () => {
-  const dir = tmp(); const c = await new RoomStore(dir).backend("1.1.1.1").create({ name: "Home", locked: true }, undefined); assert.ok(c.ok);
-  const file = fs.readFileSync(path.join(dir, "rooms.json"), "utf8"); assert.ok(!file.includes(c.code!) && !file.includes(c.ownerKey));
+  const dir = tmp(), access = "AB".repeat(32), c = await new RoomStore(dir).backend("1.1.1.1").create({ name: "Home", access }, undefined); assert.ok(c.ok);
+  const file = fs.readFileSync(path.join(dir, "rooms.json"), "utf8"); assert.ok(!file.includes(access) && !file.includes(c.ownerKey));
   const b = new RoomStore(dir).backend("1.1.1.1");
   assert.deepEqual((await b.list()).map((r) => [r.name, r.locked]), [["Home", true]]);
-  const info = await b.info(c.room.id, c.code!); assert.ok(info.ok); assert.equal(info.room.name, "Home");
+  const info = await b.info(c.room.id, access); assert.ok(info.ok); assert.equal(info.room.name, "Home");
   assert.ok((await b.remove(c.room.id, c.ownerKey)).ok);
   const after = new RoomStore(dir).backend("1.1.1.1");
-  assert.deepEqual(await after.info(c.room.id, c.code!), { ok: false, code: "no_room" }); assert.deepEqual(await after.list(), []);
+  assert.deepEqual(await after.info(c.room.id, access), { ok: false, code: "no_room" }); assert.deepEqual(await after.list(), []);
 });
 
 test("the site admin can delete any room, but only when a token is set", async () => {

@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
+import { KEY, box, question } from "../shared/fake.js"; // stand-ins: the coordinator can't tell them from sealed boxes
 
 const args = process.argv.slice(2);
 const flag = (n: string) => args.includes(`--${n}`);
@@ -41,7 +42,7 @@ async function startDonor(): Promise<Donor> {
   const d: Donor = { ws, ip, busyMs: [], jobs: 0, stop: () => ws.close(1000), kill: () => ws.terminate() };
   const cancelled = new Set<string>();
   await new Promise<void>((res, rej) => { ws.on("open", res); ws.on("error", rej); });
-  ws.send(JSON.stringify({ type: "hello", role: "worker", model: MODEL }));
+  ws.send(JSON.stringify({ type: "hello", role: "worker", model: MODEL, key: KEY }));
   const hb = setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ type: "heartbeat" })), 5000);
   ws.on("close", () => clearInterval(hb));
   ws.on("message", async (raw) => {
@@ -51,7 +52,7 @@ async function startDonor(): Promise<Donor> {
     const t0 = performance.now();
     await sleep(SIM.ttftMs * rand(0.8, 1.2));
     for (let i = 0; i < SIM.tokens && !cancelled.has(m.id) && ws.readyState === 1; i++) {
-      ws.send(JSON.stringify({ type: "delta", id: m.id, text: "tok " }));
+      ws.send(JSON.stringify({ type: "delta", id: m.id, box: box("tok ") }));
       await sleep(SIM.tokenMs * rand(0.8, 1.2));
     }
     lastServiceMs = performance.now() - t0;
@@ -72,6 +73,7 @@ async function startUser(ip = nextIp()): Promise<User> {
   ws.on("message", (raw) => {
     const m = JSON.parse(raw.toString());
     if (m.type === "queued" && m.retry) retried = true;
+    if (m.type === "routed") ws.send(JSON.stringify(question(m, "load test")));
     if (m.type === "delta" && first === null) first = performance.now() - t0;
     const end = (kind: string) => { const p = pending; pending = undefined; p?.({ kind, total: performance.now() - t0, firstToken: first, retried }); };
     if (m.type === "done") end("ok");
@@ -80,7 +82,7 @@ async function startUser(ip = nextIp()): Promise<User> {
   ws.on("close", () => pending?.({ kind: "disconnected", total: performance.now() - t0, firstToken: first, retried }));
   return {
     ws, ip,
-    ask: () => new Promise((res) => { if (ws.readyState !== 1) return res({ kind: "disconnected", total: 0, firstToken: null, retried: false }); pending = res; t0 = performance.now(); first = null; retried = false; ws.send(JSON.stringify({ type: "chat", model: MODEL, messages: [{ role: "user", content: "load test" }] })); }),
+    ask: () => new Promise((res) => { if (ws.readyState !== 1) return res({ kind: "disconnected", total: 0, firstToken: null, retried: false }); pending = res; t0 = performance.now(); first = null; retried = false; ws.send(JSON.stringify({ type: "chat", model: MODEL })); }),
     close: () => ws.close(1000),
   };
 }
