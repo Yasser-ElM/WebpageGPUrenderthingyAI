@@ -2,42 +2,23 @@
 <title>Settings</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body>
 <main>
 <h1>Settings</h1>
-<section id="acct" hidden><h2>Account</h2>
-<div id="out" hidden>
-<p>An account keeps your credits. You earn them when your device answers other people, and spend them on answers from other people's devices. Running a model on your own device is always free.</p>
-<p class="mute small">There is no email or password. Your computer makes a passkey, and you sign in with your face, fingerprint or PIN.</p>
-<form id="create"><div class="row"><input type="text" id="name" maxlength="40" placeholder="Pick a name" aria-label="Name" autocomplete="nickname"><button class="primary" id="go">Create account</button></div></form>
-<p class="actions" id="ways"><button id="signin">Sign in with a passkey</button> <button class="link" id="usecode">Use an account code</button> <button class="link" id="nokey">Create one without a passkey</button></p>
-<form id="codeform" hidden><div class="row"><input type="text" id="code" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" aria-label="Account code" autocomplete="off" spellcheck="false"><button>Sign in</button></div></form>
-</div>
-<div id="in" hidden>
-<p><b id="who"></b></p>
-<div class="grid" id="tiles"></div>
-<p class="mute small" id="rules"></p>
-<p class="actions"><button id="addkey">Add a passkey</button><button id="signout">Sign out</button><button id="del" class="danger">Delete account</button></p>
-</div>
-<div class="card" id="newcode" hidden><h2>Save your account code</h2><p>This is the only way back in if you lose your passkey. It won't be shown again.</p><p class="code" id="codetext"></p><p class="actions"><button class="primary" id="copycode">Copy</button><button id="saved">I've saved it</button></p></div>
-<p id="err" class="err small" role="alert"></p>
-</section>
-
 <h2>Appearance</h2>
 <div class="seg" role="radiogroup" aria-label="Theme" id="theme"></div>
 
 <h2>Chat</h2>
-<div id="placebox"><p style="margin:.2rem 0 .4rem">Start new chats with</p><div class="seg" role="radiogroup" aria-label="Start new chats with" id="place"></div></div>
 <label class="check"><input type="checkbox" id="enter"> <span>Press Enter to send, Shift+Enter for a new line</span></label>
 <label class="check"><input type="checkbox" id="think"> <span>Open DeepSeek's thinking automatically</span></label>
 
-<h2>This device</h2>
+<h2>Models saved on this computer</h2>
+<p class="mute small">They live in this browser's cache. Delete one here to free up the space.</p>
 <p id="can">Checking...</p>
-<p class="actions"><button id="models">Show saved models</button><a class="btn" href="/check">Full device check</a></p>
+<p class="actions"><button id="models">Show saved models</button><a class="btn" href="/check">Check this computer</a></p>
 <ul class="plain" id="cached"></ul>
 
 <footer id="more"></footer></main>
 <script type="module">
-import { $, accountApi, cfg, copy, el, me, prefs, setPref, showCredits, suggested, tierName, twoStep } from "/app.js";
+import { $, cfg, el, prefs, setPref, suggested, twoStep } from "/app.js";
 import { checkDevice, library } from "/engine.js";
-import { createPasskey, usePasskey } from "/passkey.js";
 
 function choice(box, options, value, onPick) {
   box.append(...options.map(([v, text]) => { const i = el("input", { type: "radio", name: box.id, value: v, checked: v === value }); i.onchange = () => onPick(v); return el("label", {}, i, text); }));
@@ -45,13 +26,11 @@ function choice(box, options, value, onPick) {
 choice($("theme"), [["dark", "Dark"], ["light", "Light"], ["system", "Match device"]], prefs.theme ?? "dark", (v) => {
   setPref("theme", v); document.documentElement.dataset.theme = v === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : v;
 });
-$("placebox").hidden = !cfg.publicNetwork;
-choice($("place"), [["community", "Community"], ["device", "This device only"]], prefs.place ?? "community", (v) => setPref("place", v));
 $("enter").checked = prefs.enterSends !== false; $("enter").onchange = () => setPref("enterSends", $("enter").checked);
 $("think").checked = !!prefs.showThinking; $("think").onchange = () => setPref("showThinking", $("think").checked);
-$("more").append(...[...(cfg.publicNetwork ? [["/status", "Community status"], ["/host", "Run your own server"]] : []), ["/privacy", "Privacy & terms"]].flatMap(([href, textContent], i) => [i ? " · " : "", el("a", { href, textContent })]));
+$("more").append(...[["/welcome", "How it works"], ["/status", "Site status"], ...(cfg.mode === "hosted" ? [["/host", "Run your own server"]] : []), ["/privacy", "Privacy & terms"]].flatMap(([href, textContent], i) => [i ? " · " : "", el("a", { href, textContent })]));
 
-checkDevice().then(() => ($("can").textContent = `This device can run models. ${tierName(suggested)} (${suggested.label}) should suit it.`), (err) => ($("can").textContent = `${err.message} You can still chat using other devices.`));
+checkDevice().then(() => ($("can").textContent = `This computer can run models. ${suggested.label} should suit it.`), (err) => ($("can").textContent = `${err.message} You can still chat in rooms, using other people's computers.`));
 $("models").onclick = async () => {
   $("models").disabled = true; $("cached").textContent = "Looking...";
   try {
@@ -63,36 +42,4 @@ $("models").onclick = async () => {
   } catch { $("cached").textContent = "Couldn't load the model library. Check your connection."; }
   $("models").disabled = false;
 };
-
-// ---- account ----
-const busy = (button, run) => async (e) => { e?.preventDefault(); $("err").textContent = ""; button.disabled = true; try { await run(); } catch (err) { $("err").textContent = err.name === "NotAllowedError" ? "That was cancelled or timed out. If this device can't make passkeys, create the account without one." : err.message; } button.disabled = false; };
-function render(m) {
-  $("acct").hidden = false; const a = m.account; $("in").hidden = !a; $("out").hidden = !!a;
-  showCredits({ ...a, free: a?.free ?? m.free });
-  if (!a) return;
-  $("who").textContent = `Signed in as ${a.name}`;
-  $("tiles").replaceChildren(...[[a.balance, "credits"], [a.free, "free today"], [a.earned, "earned so far"], [a.spent, "spent so far"]].map(([v, l]) => el("div", { className: "tile" }, el("b", { textContent: v }), el("span", { textContent: l }))));
-  $("rules").textContent = `You get ${cfg.credits.account} free credits a day, and those are used first. An answer costs ${cfg.models.map((x) => `${x.credits} with ${x.label}`).join(", ")}. Your device earns the same for each answer it gives. Credits aren't money and can't be cashed out.`;
-  $("addkey").textContent = a.passkeys ? "Add another passkey" : "Add a passkey";
-}
-const refresh = async () => render(await accountApi());
-const hasPasskeys = !!window.PublicKeyCredential;
-$("signin").hidden = $("addkey").hidden = !hasPasskeys;
-me.then((m) => m && render(m));
-
-async function create(withKey) {
-  const name = $("name").value.trim(); if (!name) { $("name").focus(); throw new Error("Pick a name first."); }
-  const { code } = await accountApi("/register", { method: "POST", body: { name, passkey: withKey ? await createPasskey(name) : undefined } });
-  $("codetext").textContent = code; $("newcode").hidden = false; await refresh();
-}
-$("create").onsubmit = busy($("go"), () => create(hasPasskeys));
-$("nokey").hidden = !hasPasskeys; $("nokey").onclick = busy($("nokey"), () => create(false));
-$("copycode").onclick = () => copy($("codetext").textContent, $("copycode"));
-$("saved").onclick = () => { $("newcode").hidden = true; $("codetext").textContent = ""; };
-$("signin").onclick = busy($("signin"), async () => { await accountApi("/login", { method: "POST", body: { passkey: await usePasskey() } }); await refresh(); });
-$("usecode").onclick = () => { $("codeform").hidden = false; $("code").focus(); };
-$("codeform").onsubmit = busy($("codeform").querySelector("button"), async () => { await accountApi("/login", { method: "POST", body: { code: $("code").value } }); $("code").value = ""; $("codeform").hidden = true; await refresh(); });
-$("addkey").onclick = busy($("addkey"), async () => { await accountApi("/register", { method: "POST", body: { passkey: await createPasskey((await accountApi()).account.name) } }); await refresh(); });
-$("signout").onclick = busy($("signout"), async () => { await accountApi("/logout", { method: "POST" }); $("newcode").hidden = true; await refresh(); });
-twoStep($("del"), "Delete it and its credits?", async () => { await accountApi("", { method: "DELETE" }); location.reload(); });
 </script></body></html>

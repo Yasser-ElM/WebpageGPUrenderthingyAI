@@ -1,4 +1,4 @@
-# Your own private GPU cluster server.
+# Your own GPU Share server.
 #   LAN_HOST=192.168.1.20 docker compose up -d      devices on your network join over HTTPS (port 8443)
 #   docker compose --profile tunnel up              also opens a public HTTPS address (look for trycloudflare.com in the output)
 services:

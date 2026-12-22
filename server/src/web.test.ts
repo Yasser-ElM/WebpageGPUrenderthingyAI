@@ -6,8 +6,9 @@ import { validateChat } from "../../shared/limits.js";
 const { suggestTier, splitThinking, fitHistory } = await import(new URL("../../web/lib.js", import.meta.url).href);
 const q = (content: string) => ({ role: "user", content }), a = (content: string) => ({ role: "assistant", content });
 
-test("there is one option per memory size, smallest first, and only the 16 GB one is a reasoning model", () => {
-  assert.deepEqual(MODELS.map((m) => [m.tier, m.ramGB, !!m.thinks]), [["small", 4, false], ["medium", 8, false], ["large", 16, true]]);
+test("there is one everyday option per memory size, smallest first, and the rest are room models", () => {
+  assert.deepEqual(MODELS.filter((m) => !m.forRooms).map((m) => [m.tier, m.ramGB, !!m.thinks]), [["small", 4, false], ["medium", 8, false], ["large", 16, true]]);
+  assert.ok(MODELS.filter((m) => m.forRooms).every((m) => !m.tier && m.vramMB > 3500));
 });
 test("suggests an option from the reported memory", () => {
   for (const [gb, tier] of [[undefined, "small"], [2, "small"], [4, "small"], [8, "medium"], [16, "large"], [32, "large"]]) assert.equal(suggestTier(gb), tier, String(gb));

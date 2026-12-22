@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Run your own server</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body><main>
 <h1>Run the server on your own computer</h1>
-<p>Nothing goes through this site. Your computer runs the coordinator, and your devices join it over your own network.</p>
+<p>Nothing goes through this site. Your computer does the matchmaking, and your other computers join over your own network.</p>
 <h2>1. Get it</h2>
 <p><a href="https://github.com/Yasser-ElM/WebpageGPUrenderthingyAI/archive/refs/heads/main.zip">Download the project</a> and unzip it, or clone it with Git. It needs <a href="https://nodejs.org/">Node.js 22 or newer</a>, or Docker.</p>
 <h2>2. Start it</h2>
@@ -14,11 +14,11 @@ LAN_HOST=192.168.1.20 docker compose up -d
 # Windows PowerShell
 $env:LAN_HOST="192.168.1.20"; docker compose up -d</pre>
 <h2>3. Add your devices</h2>
-<p>Open <a href="http://localhost:8080">http://localhost:8080</a>, open Devices, create a cluster, and open its invite link on your other devices.</p>
+<p>Open <a href="http://localhost:8080">http://localhost:8080</a>, start a room, and open the address it shows on your other computers.</p>
 <div class="notice"><b>About the certificate warning.</b> Browsers only let a page use the GPU over HTTPS, so your server makes its own certificate. Other devices warn about it once: choose Advanced, then Proceed. A school or work device may not allow that. In that case use a tunnel: <code>docker compose --profile tunnel up</code> prints a public HTTPS address that needs no certificate step.</div>
 <h2>If other devices can't connect</h2>
 <ul><li>Both devices must be on the same network. Guest and school Wi-Fi often block devices from reaching each other.</li>
 <li>Allow the app through the firewall when your computer asks (port 8443).</li>
-<li>If the invite link says <code>localhost</code>, start the server with <code>LAN_HOST</code> set to your computer's address.</li></ul>
-<p class="mute small">The first time a device joins, it downloads the model from Hugging Face and the WebLLM library from a CDN, so it needs internet access.</p>
+<li>If the room's address says <code>localhost</code>, start the server with <code>LAN_HOST</code> set to your computer's address.</li></ul>
+<p class="mute small">The first time a computer adds its power, it downloads the model from Hugging Face and the WebLLM library from a CDN, so it needs internet access.</p>
 </main><script type="module" src="/app.js"></script></body></html>

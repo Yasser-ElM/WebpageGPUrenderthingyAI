@@ -9,22 +9,36 @@ import { certificate, lanAddresses } from "./lan.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "gpushare-"));
 
-test("clusters survive a server restart, without the keys being on disk", async () => {
-  const dir = tmp(); const c = await new RoomStore(dir).backend("1.1.1.1").create("Home", undefined); assert.ok(c.ok);
-  const file = fs.readFileSync(path.join(dir, "rooms.json"), "utf8"); assert.ok(!file.includes(c.key) && !file.includes(c.ownerKey));
+test("rooms survive a server restart, without the codes being on disk", async () => {
+  const dir = tmp(); const c = await new RoomStore(dir).backend("1.1.1.1").create({ name: "Home", locked: true }, undefined); assert.ok(c.ok);
+  const file = fs.readFileSync(path.join(dir, "rooms.json"), "utf8"); assert.ok(!file.includes(c.code!) && !file.includes(c.ownerKey));
   const b = new RoomStore(dir).backend("1.1.1.1");
-  const info = await b.info(c.id, c.key); assert.ok(info.ok); assert.equal(info.name, "Home");
-  assert.ok((await b.remove(c.id, c.ownerKey)).ok);
-  assert.deepEqual(await new RoomStore(dir).backend("1.1.1.1").info(c.id, c.key), { ok: false, code: "no_room" });
+  assert.deepEqual((await b.list()).map((r) => [r.name, r.locked]), [["Home", true]]);
+  const info = await b.info(c.room.id, c.code!); assert.ok(info.ok); assert.equal(info.room.name, "Home");
+  assert.ok((await b.remove(c.room.id, c.ownerKey)).ok);
+  const after = new RoomStore(dir).backend("1.1.1.1");
+  assert.deepEqual(await after.info(c.room.id, c.code!), { ok: false, code: "no_room" }); assert.deepEqual(await after.list(), []);
 });
 
-test("cluster creation is rate limited per IP", async () => {
+test("the site admin can delete any room, but only when a token is set", async () => {
+  const s = new RoomStore(tmp()), c = await s.backend("1.1.1.1").create({}, undefined); assert.ok(c.ok);
+  assert.equal((await s.backend("2.2.2.2").remove(c.room.id, undefined)).ok, false);
+  assert.equal((await s.backend("2.2.2.2", "admin").remove(c.room.id, "nope")).ok, false);
+  assert.equal((await s.backend("2.2.2.2", "admin").remove(c.room.id, "admin")).ok, true);
+});
+
+test("private clusters from before rooms existed are skipped", async () => {
+  const dir = tmp(); fs.writeFileSync(path.join(dir, "rooms.json"), JSON.stringify([{ id: "abcdefghijkl", name: "Old", keyHash: "x", ownerHash: "y", createdAt: 1, lastUsedAt: 1 }]));
+  assert.equal(new RoomStore(dir).size, 0);
+});
+
+test("room creation is rate limited per IP", async () => {
   const s = new RoomStore(tmp()); let last;
-  for (let i = 0; i < 21; i++) last = await s.backend("1.1.1.1").create("x", undefined);
-  assert.deepEqual(last, { ok: false, code: "rate_limited" }); assert.ok((await s.backend("2.2.2.2").create("x", undefined)).ok);
+  for (let i = 0; i < 21; i++) last = await s.backend("1.1.1.1").create({}, undefined);
+  assert.deepEqual(last, { ok: false, code: "rate_limited" }); assert.ok((await s.backend("2.2.2.2").create({}, undefined)).ok);
 });
 
-test("a damaged data file stops the server instead of wiping clusters", () => {
+test("a damaged data file stops the server instead of wiping rooms", () => {
   const dir = tmp(); fs.writeFileSync(path.join(dir, "rooms.json"), "{oops"); assert.throws(() => new RoomStore(dir));
 });
 

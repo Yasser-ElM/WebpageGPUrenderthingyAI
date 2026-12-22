@@ -1,0 +1,59 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rooms</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body><main>
+<div class="head"><h1>Rooms</h1><button class="primary" id="open">Start a room</button></div>
+<p class="mute">Each room runs one AI model on the computers of the people in it. Join one to chat, and add your own computer's power if you want.</p>
+<form class="card" id="create" hidden><h2>Start a room</h2>
+<label class="field" for="name">Name</label><input type="text" id="name" maxlength="40" placeholder="Study group" autocomplete="off" required>
+<p class="mute small">Everyone can see the name in the list, even if the room is locked.</p>
+<fieldset><legend>Model</legend><p class="mute small" id="tip">Only computers that add their power have to load it. People who just chat don't.</p><div id="models"></div></fieldset>
+<fieldset><legend>Who can join</legend>
+<label class="check"><input type="radio" name="lock" value="" checked> <span><b>Open.</b> Anyone can walk in.</span></label>
+<label class="check"><input type="radio" name="lock" value="1"> <span><b>Locked.</b> People need a room code. You get one to pass on.</span></label></fieldset>
+<div id="turnstile"></div>
+<p class="actions"><button class="primary" id="go">Start the room</button><button type="button" id="cancel">Cancel</button></p>
+<p id="err" class="err small" role="alert"></p></form>
+<ul class="rooms" id="list"></ul><p class="mute" id="state" role="status">Looking for rooms...</p>
+</main>
+<script type="module">
+import { $, api, cfg, el, forgetRoom, needs, saveRoom, savedRooms, suggested } from "/app.js";
+const byId = Object.fromEntries(cfg.models.map((m) => [m.id, m])), plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// ---- the list ----
+let timer;
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    const { rooms } = await api(""), mine = Object.fromEntries(savedRooms().map((r) => [r.id, r]));
+    for (const id of Object.keys(mine)) if (!rooms.some((r) => r.id === id)) forgetRoom(id); // deleted
+    $("list").replaceChildren(...rooms.map((r) => el("li", {}, el("a", { href: `/${location.search}#${r.id}` },
+      el("span", { className: "what" }, el("b", { textContent: r.name }), el("span", { className: "mute small", textContent: `${byId[r.model]?.label ?? "Unknown model"} · ${r.devices ? plural(r.devices, "computer", "computers") + " helping" : "no computers yet"}${r.people ? ` · ${plural(r.people, "person", "people")} here` : ""}` })),
+      ...(mine[r.id]?.ownerKey ? [el("span", { className: "badge", textContent: "Yours" })] : []),
+      el("span", { className: "badge" + (r.locked ? "" : " ok"), textContent: r.locked ? "Locked" : "Open" })))));
+    $("state").textContent = rooms.length ? "" : "No rooms yet. Start the first one.";
+  } catch { $("state").textContent = "Can't reach the site. Trying again..."; }
+  if (!document.hidden) timer = setTimeout(refresh, 8000);
+}
+addEventListener("visibilitychange", () => (document.hidden ? clearTimeout(timer) : refresh()));
+refresh();
+
+// ---- a new room ----
+const group = (title, list) => [el("p", { className: "group", textContent: title }), el("div", { className: "opts" }, ...list.map((m) => el("label", { className: "opt" }, el("input", { type: "radio", name: "model", value: m.id, checked: m === suggested }),
+  el("span", {}, el("strong", { textContent: m.label }), el("span", { className: "line", textContent: m.about }), el("span", { className: "line mute small", textContent: needs(m) })))))];
+$("models").append(...group("Bigger models, for when you combine computers", cfg.models.filter((m) => m.forRooms)), ...group("Lighter models, for laptops and Chromebooks", cfg.models.filter((m) => !m.forRooms)));
+const show = (on) => { $("create").hidden = !on; $("open").hidden = on; if (on) $("name").focus(); };
+$("open").onclick = () => show(true); $("cancel").onclick = () => show(false);
+let token;
+$("create").onsubmit = async (e) => {
+  e.preventDefault(); $("err").textContent = ""; $("go").disabled = true;
+  const pick = (n) => document.querySelector(`input[name=${n}]:checked`).value;
+  try {
+    const r = await api("", { method: "POST", body: { name: $("name").value, model: pick("model"), locked: !!pick("lock"), turnstile: token } });
+    saveRoom({ id: r.id, name: r.room.name, code: r.code ?? undefined, ownerKey: r.ownerKey }); location.href = `/${location.search}#${r.id}`;
+  } catch (err) { $("err").textContent = err.message; $("go").disabled = false; }
+};
+if (cfg.turnstileSiteKey) {
+  $("go").disabled = true;
+  window.onTurnstile = () => turnstile.render("#turnstile", { sitekey: cfg.turnstileSiteKey, callback: (t) => { token = t; $("go").disabled = false; } });
+  document.head.append(el("script", { src: "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstile&render=explicit", async: true }));
+}
+</script></body></html>

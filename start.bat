@@ -1,5 +1,5 @@
 @echo off
-rem Starts your own private GPU cluster server. Double-click this file.
+rem Starts your own GPU Share server. Double-click this file.
 cd /d "%~dp0"
 node -e "process.exit(parseInt(process.versions.node) >= 22 ? 0 : 1)" 2>nul
 if errorlevel 1 (

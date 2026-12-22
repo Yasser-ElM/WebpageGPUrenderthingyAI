@@ -22,7 +22,7 @@ const PORT = Number(opt("port", "18080"));
 const SIM = { ttftMs: Number(opt("ttft", "250")), tokens: Number(opt("tokens", "24")), tokenMs: Number(opt("token-ms", "40")) };
 const SERVICE_MS = SIM.ttftMs + SIM.tokens * SIM.tokenMs;
 const MODEL = "gemma3-1b-it-q4f16_1-MLC";
-const WS_URL = opt("url", `ws://127.0.0.1:${PORT}/ws`);
+let WS_URL = opt("url", `ws://127.0.0.1:${PORT}/ws`);
 const HTTP = WS_URL.replace(/^ws/, "http").replace(/\/ws$/, "");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
@@ -67,7 +67,7 @@ interface User { ws: WebSocket; ip: string; ask(): Promise<Outcome>; close(): vo
 async function startUser(ip = nextIp()): Promise<User> {
   const ws = new WebSocket(WS_URL, { headers: { "x-forwarded-for": ip } });
   await new Promise<void>((res, rej) => { ws.on("open", res); ws.on("error", rej); });
-  ws.send(JSON.stringify({ type: "hello", role: "client" }));
+  await new Promise<void>((res) => { ws.once("message", () => res()); ws.send(JSON.stringify({ type: "hello", role: "client" })); }); // let in: anything sent before this is ignored
   let pending: ((o: Outcome) => void) | undefined, t0 = 0, first: number | null = null, retried = false;
   ws.on("message", (raw) => {
     const m = JSON.parse(raw.toString());
@@ -85,7 +85,9 @@ async function startUser(ip = nextIp()): Promise<User> {
   };
 }
 
-async function status() { return (await (await fetch(`${HTTP}/api/status`)).json()) as any; }
+// The room's own status, because the site-wide one lags a few seconds behind.
+let roomId = "";
+async function status() { return ((await (await fetch(`${HTTP}/api/rooms/${roomId}`)).json()) as any).status; }
 
 function summarize(name: string, outcomes: Outcome[], wallS: number, extra: Record<string, unknown> = {}) {
   const by: Record<string, number> = {}; for (const o of outcomes) by[o.kind] = (by[o.kind] ?? 0) + 1;
@@ -176,9 +178,11 @@ const scenarios: Record<string, () => Promise<Result>> = {
 let child: ChildProcess | undefined;
 async function main() {
   if (!flag("no-spawn")) {
-    child = spawn(process.execPath, ["--import", "tsx", "server/src/index.ts"], { env: { ...process.env, CREDITS: "off", PORT: String(PORT), TRUST_PROXY: "1", QUIET: "1" }, stdio: ["ignore", "ignore", "inherit"] });
+    child = spawn(process.execPath, ["--import", "tsx", "server/src/index.ts"], { env: { ...process.env, PORT: String(PORT), TRUST_PROXY: "1", DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "gpushare-load-")), QUIET: "1" }, stdio: ["ignore", "ignore", "inherit"] });
     for (let i = 0; i < 50; i++) { try { await fetch(`${HTTP}/healthz`); break; } catch { await sleep(200); } }
   }
+  const made: any = await (await fetch(`${HTTP}/api/rooms`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Load test", model: MODEL }) })).json();
+  roomId = made.id; WS_URL += `?room=${roomId}`;
   const only = opt("only", "");
   const results: Result[] = [];
   for (const [name, fn] of Object.entries(scenarios)) {
