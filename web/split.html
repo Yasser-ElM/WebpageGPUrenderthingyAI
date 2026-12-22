@@ -9,6 +9,7 @@
   <div class="card">
     <label class="field" for="model">Model</label><select id="model"></select>
     <label class="field" for="offer">Graphics memory this computer offers</label><select id="offer"></select>
+    <label class="check"><input type="checkbox" id="smooth" checked><span>Keep this computer smooth. Turn off for faster answers, but everything else may lag.</span></label>
     <p id="fit" class="mute small"></p>
     <h2>Computers in the group</h2>
     <div class="scroll"><table id="members" class="wide"></table></div>
@@ -22,11 +23,6 @@
     <div class="actions"><button id="connect" class="primary">Connect</button><button id="cancel">Cancel</button></div>
     <p class="mute small">Only invite people you trust. A helper could send back wrong numbers, and the two computers can see each other's internet address.</p>
   </div>
-  <div id="chat" hidden>
-    <div id="thread" aria-live="polite"></div>
-    <form id="form" class="row"><input id="text" type="text" aria-label="Message" placeholder="Ask something" autocomplete="off" maxlength="2000"><button id="send" class="primary">Send</button><button id="stop" type="button" hidden>Stop</button></form>
-    <p id="speed" class="mute small"></p>
-  </div>
 </section>
 
 <section id="helper" hidden>
@@ -34,11 +30,18 @@
     <h2>Help run a model</h2>
     <p>This computer will download some of the model's layers and run them for the person who invited you. Keep this tab open.</p>
     <label class="field" for="lend">Graphics memory to offer</label><select id="lend"></select>
+    <label class="check"><input type="checkbox" id="hsmooth" checked><span>Keep this computer smooth. Turn off for faster answers, but everything else may lag.</span></label>
     <div id="need" hidden><label class="field" for="invite">Invite link or code</label><textarea id="invite"></textarea></div>
     <div class="actions" style="margin-top:1rem"><button id="join" class="primary">Join</button><button id="leave" hidden>Leave</button></div>
     <div id="replying" hidden><h2>Send this reply code back</h2><textarea id="reply" readonly></textarea><div class="actions"><button id="copyreply">Copy code</button></div></div>
     <p id="hstate" class="mute" role="status"></p><progress id="hbar" max="1" hidden></progress>
   </div>
+</section>
+<section id="chat" hidden>
+  <p class="mute small">Everyone in the group sees this chat and can ask. Questions are answered one at a time.</p>
+  <div id="thread" aria-live="polite"></div>
+  <form id="form" class="row"><input id="text" type="text" aria-label="Message" placeholder="Ask something" autocomplete="off" maxlength="2000"><button id="send" class="primary">Send</button><button id="stop" type="button" hidden>Stop</button></form>
+  <p id="speed" class="mute small"></p>
 </section>
 <p class="mute small"><a id="swap" href="/split?help">Help with someone else's model instead</a></p>
 </main><script type="module" src="/split/page.js"></script></body></html>

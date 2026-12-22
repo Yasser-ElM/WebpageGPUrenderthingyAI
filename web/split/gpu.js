@@ -5,6 +5,18 @@ import { WORDS, gpuBytes, gpuFormat, readRow, toFloats, toGpu } from "./quant.js
 /** Most words handled in one go while reading a prompt. */
 export const BATCH = 32;
 
+// The screen and every other app share the graphics card, and it finishes one job before it looks at the next.
+// So hand it small jobs, and leave gaps, or the whole computer stutters.
+const JOB_MS = 12, REST = 0.25;
+/** Waits without setTimeout, which browsers slow to once a second in tabs that aren't showing. */
+const rest = (() => {
+  let w, n = 0; const waiting = new Map();
+  return (ms) => new Promise((r) => {
+    if (!w) { w = new Worker(URL.createObjectURL(new Blob(["onmessage=({data:[i,ms]})=>setTimeout(postMessage,ms,i)"]))); w.onmessage = ({ data }) => { waiting.get(data)(); waiting.delete(data); }; }
+    waiting.set(++n, r); w.postMessage([n, ms]);
+  });
+})();
+
 export async function openGpu() {
   if (!globalThis.navigator?.gpu) throw new Error(globalThis.isSecureContext === false ? "WebGPU needs https:// or localhost" : "This browser doesn't have WebGPU. Try the latest Chrome or Edge on a computer.");
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
@@ -132,8 +144,8 @@ export const headBytes = (model) => gpuBytes(model.tensors.get("output.weight") 
 
 export class Stage {
   /** Holds layers from (included) to to (not included). The Host's stage also has the word list and the word picker. */
-  constructor(device, model, { from, to, ctx, host = false }) {
-    Object.assign(this, { device, model, from, to, ctx, host, layers: [], buffers: [], pipelines: new Map() });
+  constructor(device, model, { from, to, ctx, host = false, smooth = true }) {
+    Object.assign(this, { device, model, from, to, ctx, host, smooth, job: 4, longest: 0, layers: [], buffers: [], pipelines: new Map() });
     const S = GPUBufferUsage.STORAGE, IN = GPUBufferUsage.COPY_DST, OUT = GPUBufferUsage.COPY_SRC, c = model.cfg;
     const b = (n, usage = S) => this.buffer(n * 4, usage);
     this.u = this.buffer(16, GPUBufferUsage.UNIFORM | IN);
@@ -177,8 +189,11 @@ export class Stage {
         if (t.rows === 1) { got[t.name] = { buf: this.upload(toFloats(t, raw)) }; continue; }
         const data = toGpu(t, raw), e = got[t.name] = { fmt: gpuFormat(t.type), rows: t.rows, cols: t.cols };
         if (t.name === "token_embd.weight") this.words = { ...e, data };
-        if (t.name !== "token_embd.weight" || c.tied) e.buf = this.upload(data);
-        await this.device.queue.onSubmittedWorkDone(); // don't pile up uploads faster than the card takes them
+        if (t.name === "token_embd.weight" && !c.tied) continue;
+        e.buf = this.buffer(data.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+        for (let i = 0, step = 4 << 20; i < data.length; i += step) { // 16 MB at a time
+          this.device.queue.writeBuffer(e.buf, i * 4, data, i, Math.min(step, data.length - i)); await this.device.queue.onSubmittedWorkDone();
+        }
       }
       for (let i = this.from; i < this.to; i++) this.layers.push(this.layer((n) => got[`blk.${i}.${n}`]));
       if (this.host) this.buildHead(got);
@@ -233,16 +248,30 @@ export class Stage {
     const { model: { cfg: c }, device } = this, T = x.length / c.dim, kv = c.kvHeads * c.headDim * 4;
     if (!Number.isInteger(T) || T < 1 || T > BATCH || !Number.isInteger(P) || P < 0 || P + T > this.ctx) throw new Error("Bad batch");
     if (!this.layers.length) return lastOnly ? x.slice(-c.dim) : x;
-    device.queue.writeBuffer(this.u, 0, new Uint32Array([T, P])); device.queue.writeBuffer(this.x, 0, x);
-    let e = device.createCommandEncoder();
-    this.layers.forEach((l, i) => {
-      dispatch(e, l.make, T, P);
-      e.copyBufferToBuffer(this.k, 0, l.kc, P * kv, T * kv); e.copyBufferToBuffer(this.v, 0, l.vc, P * kv, T * kv);
-      dispatch(e, l.use, T, P);
-      // Hand over a few layers at a time, so a slow card doesn't freeze the screen or trip the driver's time limit.
-      if (i % 4 === 3) { device.queue.submit([e.finish()]); e = device.createCommandEncoder(); }
-    });
-    return this.fetch(e, this.x, lastOnly ? (T - 1) * c.dim : 0, lastOnly ? c.dim : T * c.dim);
+    const out = lastOnly ? null : new Float32Array(x.length);
+    for (let t = 0; ;) {
+      const n = this.smooth ? Math.min(T - t, Math.max(1, Math.floor(this.job))) : T - t, end = t + n === T;
+      device.queue.writeBuffer(this.u, 0, new Uint32Array([n, P + t])); device.queue.writeBuffer(this.x, 0, x, t * c.dim, n * c.dim);
+      for (let i = 0; i < this.layers.length;) {
+        const e = device.createCommandEncoder(), stop = Math.min(this.layers.length, i + (this.smooth ? Math.max(1, Math.floor(this.job / n)) : 4)), size = (stop - i) * n;
+        for (; i < stop; i++) {
+          const l = this.layers[i]; dispatch(e, l.make, n, P + t);
+          e.copyBufferToBuffer(this.k, 0, l.kc, (P + t) * kv, n * kv); e.copyBufferToBuffer(this.v, 0, l.vc, (P + t) * kv, n * kv);
+          dispatch(e, l.use, n, P + t);
+        }
+        device.queue.submit([e.finish()]); if (this.smooth) await this.breathe(size);
+      }
+      if (!lastOnly) out.set(await this.fetch(device.createCommandEncoder(), this.x, 0, n * c.dim), t * c.dim);
+      else if (end) return this.fetch(device.createCommandEncoder(), this.x, (n - 1) * c.dim, c.dim);
+      if (end) return out; t += n;
+    }
+  }
+
+  /** Waits for a job to finish, learns how big jobs can be on this card (in layers x words), then leaves a gap. */
+  async breathe(size) {
+    const t = performance.now(); await this.device.queue.onSubmittedWorkDone(); const ms = performance.now() - t; this.longest = Math.max(this.longest, ms);
+    if (ms > JOB_MS * 1.4) this.job = Math.max(1, Math.min(this.job, size) * Math.max(0.3, JOB_MS / ms)); else if (ms < JOB_MS * 0.7 && size >= Math.floor(this.job) * 0.6) this.job = Math.min(this.layers.length * BATCH, this.job * 1.5);
+    if (ms * REST > 1) await rest(Math.min(ms * REST, 50));
   }
 
   /** Scores every word in the vocabulary as the next word. */
