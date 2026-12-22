@@ -68,7 +68,7 @@ Each room is its own Durable Object, holding its WebSockets in memory, and one m
 2. Put the site key in `wrangler.jsonc` under `vars.TURNSTILE_SITEKEY`.
 3. Deploy, so the site key is live first. Setting the secret before that locks everyone out.
 4. `npx wrangler secret put TURNSTILE_SECRET` and paste the secret (or add it in the dashboard under the Worker's Settings > Variables and Secrets).
-4. `npx wrangler deploy`. Starting a room and chatting in an open one now require the check. Locked rooms ask for the code instead.
+5. That takes effect right away. Starting a room and chatting in an open one now require the check. Locked rooms ask for the code instead.
 
 ## Safety built in
 - Model output is rendered with `textContent` only (no HTML injection).
