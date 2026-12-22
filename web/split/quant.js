@@ -60,6 +60,12 @@ export function toGpu(t, buf) {
   }
   return out;
 }
+/** For the graphics card: all the numbers first, then all the scales. It can then read 16 bytes at once. */
+export function unzip(fmt, data) {
+  const w = WORDS[fmt], n = data.length / w, out = new Uint32Array(data.length);
+  for (let b = 0, i = 0, o = 0; b < n; b++) { out[n * (w - 1) + b] = data[i++]; for (let j = 1; j < w; j++) out[o++] = data[i++]; }
+  return out;
+}
 const plain = (name, v) => name === "F32" ? (i) => v.getFloat32(i * 4, true) : name === "F16" ? (i) => fromHalf(v.getUint16(i * 2, true)) : (i) => { u32[0] = v.getUint16(i * 2, true) << 16; return f32[0]; };
 function sixBit(src, v, at, w) { // 128 low parts per 64 bytes, then 2-bit high parts, then 16 scales, then the main scale
   const d = fromHalf(v.getUint16(at + 208, true));
