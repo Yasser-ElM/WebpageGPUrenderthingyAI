@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Directory } from "../../shared/directory.js";
-import { LIMITS, SlidingWindow } from "../../shared/limits.js";
+import { LIMITS, SlidingWindow, netOf } from "../../shared/limits.js";
 import { MODELS } from "../../shared/models.js";
 import { handleOps } from "../../shared/ops.js";
 import { jsonLogger } from "../../shared/log.js";
@@ -23,6 +23,8 @@ async function verifyTurnstile(secret: string, token: string | undefined, ip: st
   return ((await r.json()) as { success?: boolean }).success === true;
 }
 
+function hostOf(origin: string): string | null { try { return new URL(origin).host; } catch { return null; } }
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -36,8 +38,8 @@ export default {
     }
     if (url.pathname === "/ws") {
       if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
-      const origin = request.headers.get("Origin");
-      if (origin && new URL(origin).host !== url.host) return new Response("Forbidden origin", { status: 403 });
+      const origin = request.headers.get("Origin"); // "null" (a sandboxed page) is not a URL and is refused too
+      if (origin && hostOf(origin) !== url.host) return new Response("Forbidden origin", { status: 403 });
       const id = url.searchParams.get("room") ?? "";
       if (!ROOM_ID_RE.test(id)) return new Response("Bad room id", { status: 400 });
       return room(id).fetch(request);
@@ -110,7 +112,7 @@ export class HubDO extends DurableObject<Env> {
   async listRooms() { return (await this.directory()).list(); }
   async reserveRoom(ip: string): Promise<"full" | "rate_limited" | null> {
     if ((await this.directory()).size >= MAX_ROOMS) return "full";
-    const now = Date.now(); this.roomQuota.sweep(now); return this.roomQuota.take(ip, now) ? "rate_limited" : null;
+    const now = Date.now(); this.roomQuota.sweep(now); return this.roomQuota.take(netOf(ip), now) ? "rate_limited" : null;
   }
   async putRoom(c: RoomCard): Promise<void> { (await this.directory()).put(c); await this.ctx.storage.put(`card:${c.id}`, c); }
   async dropRoom(id: string): Promise<void> { (await this.directory()).delete(id); await this.ctx.storage.delete(`card:${id}`); }

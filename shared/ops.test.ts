@@ -72,7 +72,7 @@ test("worker error before first token retries on a different donor", () => {
   send(w1, { type: "error", id: j1.id });
   const j2 = w2.c.last("job"); assert.ok(j2, "retried on w2"); assert.equal(c.c.last("error"), undefined);
   assert.equal(hub.status().requests.failovers, 1);
-  send(w2, { type: "done", id: j2.id }); assert.ok(c.c.last("done"));
+  send(w2, { type: "delta", id: j2.id, text: "ok" }); send(w2, { type: "done", id: j2.id }); assert.ok(c.c.last("done"));
   w1.s.close(); w2.s.close(); c.s.close();
 });
 
