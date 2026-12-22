@@ -11,7 +11,7 @@ Each computer reads the model's header, then downloads only its own layers with 
 
 If a computer leaves, the answer pauses and the text so far is kept. The layers are shared out again if the rest have room, otherwise the Host waits for someone to join. The group then re-reads the chat and carries on from the same word.
 
-Everyone in the group sees one shared chat and can ask. The Host answers questions one at a time, at most 3 waiting per helper, so helpers see everything asked and answered.
+**Private chats.** Everyone in the group has their own chat, on their own screen, with its own memory on every computer (`memory` in `gpu.js`). Answers to different people are written side by side. If there isn't room for a memory per person (at most 4 are kept), people share memory slots in turn and a chat is re-read when it gets one back. Other helpers never receive your text. The **Host's computer does** handle helpers' questions, because it turns text into numbers, so someone technical at the Host could read them. The page says so.
 
 **Keeping the computer smooth.** The screen and other apps share the graphics card, which finishes one job before starting the next. `Stage.breathe` times each job, keeps them near 12 ms, and leaves gaps. It costs some speed and can be turned off on the page.
 
@@ -26,7 +26,7 @@ Everyone in the group sees one shared chat and can ask. The Host answers questio
 | `plan.js` | Who holds which layers |
 | `link.js` | WebRTC connection, invite codes, message format |
 | `group.js` | Host and helper logic, recovery |
-| `chat.js` | The shared chat |
+| `chat.js` | One person's chat on their screen |
 | `page.js` | The page |
 
 Supported models: Llama-type with ordinary positions (SmolLM2), Qwen2 and Qwen3, as GGUF files. Context: 2,048 word pieces.
@@ -48,7 +48,7 @@ All of this ran in Chromium with SwiftShader, which runs the real WebGPU code on
 | Helper closed mid-answer, with and without room to spare | Carried on, same text |
 | Share downloaded by the helper (15 of 30 layers) | 33 MB of 98 MB |
 | Direct connection between helpers broken mid-answer | Went through the Host, same text |
-| Helper asks while the Host's question is being answered | Both answered, same chat on every screen |
+| Three people asking at once, with two memory slots | Separate answers, follow-ups remembered the right chat, each screen showed only its own |
 | Time on the connection per word piece, two helpers at 20 ms each way | 87 ms through the Host, 63 ms straight across |
 | Data per word piece for this model, each hop | 2.3 KB as 32-bit, 1.2 KB as 16-bit, same text |
 | Longest time one job held the graphics card while reading a prompt | About 540 ms before, 23 ms after |
@@ -61,5 +61,5 @@ Run it again: `npm run dev`, then `node scripts/split-check.mjs <SmolLM2-135M-In
 ## Known limits
 - Every helper adds a trip across the network to every word.
 - There is no relay, so some networks will block the connection.
-- Nothing checks a helper's maths. A helper could send back wrong numbers, and could work out some of the chat from what it receives.
+- Nothing checks a helper's maths. A helper could send back wrong numbers, and could work out some of what is asked from the numbers it receives.
 - A model is limited by the largest single piece of memory the graphics card allows (shown at `/check`).
