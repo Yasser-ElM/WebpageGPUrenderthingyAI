@@ -3,10 +3,10 @@
 export const FATAL = new Set(["no_room", "bad_model", "need_code", "wrong_code", "too_many_tries", "human_check", "too_many_clients", "too_many_workers"]);
 
 /**
- * hello() is sent on every (re)connect. onMessage(message) gets everything the matchmaker says,
+ * before() may finish some work ahead of every (re)connect, then hello() is sent. onMessage(message) gets everything the matchmaker says,
  * onChange() runs when the connection opens for business or drops. A fatal error stops it for good.
  */
-export function connectRoom({ id, hello, onMessage, onChange }) {
+export function connectRoom({ id, before, hello, onMessage, onChange }) {
   let stopped = false, delay = 0, timer;
   const net = {
     ws: null, ready: false, heard: 0,
@@ -15,7 +15,8 @@ export function connectRoom({ id, hello, onMessage, onChange }) {
     reset() { const ws = net.ws; if (!ws) return; try { ws.close(); } catch { /* gone */ } delay = 0; lost(ws); },
     stop() { stopped = true; clearTimeout(timer); net.ready = false; try { net.ws?.close(1000); } catch { /* not open */ } net.ws = null; },
   };
-  function open() {
+  async function open() {
+    if (before) { try { await before(); } catch { return retry(); } if (stopped) return; }
     const ws = (net.ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?room=${id}`));
     ws.onopen = () => ws.send(JSON.stringify(hello()));
     ws.onmessage = (e) => {
@@ -30,9 +31,9 @@ export function connectRoom({ id, hello, onMessage, onChange }) {
   function lost(ws) {
     if (net.ws !== ws) return;
     net.ws = null; net.ready = false; if (stopped) return;
-    delay = Math.min((delay || 500) * 2, 15000); timer = setTimeout(open, delay * (0.7 + Math.random() * 0.6));
-    onChange();
+    retry(); onChange();
   }
+  function retry() { if (stopped) return; delay = Math.min((delay || 500) * 2, 15000); timer = setTimeout(open, delay * (0.7 + Math.random() * 0.6)); }
   open();
   return net;
 }

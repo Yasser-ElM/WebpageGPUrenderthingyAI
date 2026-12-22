@@ -10,7 +10,7 @@
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "HubDO" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HubDO"] }],
   "observability": { "enabled": true },
-  "vars": { "TURNSTILE_SITEKEY": "" },
+  "vars": { "TURNSTILE_SITEKEY": "0x4AAAAAAG7ypDdxgIwYKe_U" },
   // Pull request builds run `wrangler preview`, which does not inherit bindings or vars. Each preview
   // gets its own empty Durable Object storage, separate from the live site.
   "previews": {
