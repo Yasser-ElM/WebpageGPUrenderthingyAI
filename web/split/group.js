@@ -75,12 +75,13 @@ export class Group {
     return new Promise((yes, no) => {
       const h = { link, name: `Helper ${this.count = (this.count ?? 0) + 1}` };
       link.onmessage = (m) => {
-        if (m.lost) { for (const j of this.jobs.values()) j.no(Object.assign(new Error("Two helpers lost touch"), { route: true })); this.jobs.clear(); h.next = null; this.direct = this.line?.length < 2; this.onChange?.(); return; }
+        if (m.lost) { if (!h.next) return; for (const j of this.jobs.values()) j.no(Object.assign(new Error("Two helpers lost touch"), { route: true })); this.jobs.clear(); h.next = null; this.direct = this.line?.length < 2; this.onChange?.(); return; }
         const j = this.jobs.get(m.finished ?? m.failed);
-        if (j) { if (m.finished && j.last !== h) return; this.jobs.delete(j.id); return m.finished ? j.yes(m) : j.no(Object.assign(new Error(String(m.error).slice(0, 300)), { route: !!m.route })); }
+        if (j) { if (m.finished ? j.last !== h : !j.path.includes(h)) return; // only computers working on a job may report on it
+          this.jobs.delete(j.id); return m.finished ? j.yes(m) : j.no(Object.assign(new Error(String(m.error).slice(0, 300)), { route: !!m.route })); }
         if (h.offer && typeof m.ask === "string") return this.onAsk?.(h, m.ask);
         if (h.offer && m.stop) return this.onStop?.(h);
-        if (!m.hello || !(m.offer > 0) || h.offer) return;
+        if (!m.hello || !(m.offer > 0 && m.offer <= 2 ** 40) || h.offer) return;
         h.offer = m.offer; h.half = !!m.half; this.helpers.push(h); this.onChange?.(); yes(h);
       };
       link.onclose = () => {
@@ -134,7 +135,7 @@ export class Group {
   job(first, last, m, x) {
     return new Promise((yes, no) => {
       if (first.link.closed || last.link.closed) return no(new LeftError());
-      const id = ++this.jobCount; this.jobs.set(id, { id, last, yes, no }); first.link.send({ do: "run", job: id, epoch: this.epoch, half: this.half && this.line.every((h) => h.half), ...m }, x, small(x, this.half && first.half));
+      const id = ++this.jobCount; this.jobs.set(id, { id, last, path: first === last ? [first] : this.line, yes, no }); first.link.send({ do: "run", job: id, epoch: this.epoch, half: this.half && this.line.every((h) => h.half), ...m }, x, small(x, this.half && first.half));
     });
   }
   /** Numbers from another computer are only used if they look right. */

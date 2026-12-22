@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 const load = (f: string) => import(new URL(`../../web/split/${f}.js`, import.meta.url).href);
-const { planSplit } = await load("plan"), { fromHalf, toHalf, toGpu, readRow, gpuFormat } = await load("quant"), { Link, LeftError } = await load("link"), { Tokenizer } = await load("tokenizer");
+const { planSplit } = await load("plan"), { fromHalf, toHalf, toGpu, readRow, gpuFormat } = await load("quant"), { Link, LeftError } = await load("link"), { Tokenizer } = await load("tokenizer"), { Group } = await load("group");
 
 test("shares out every layer once, in order, by how much memory each computer offers", () => {
   const layers = new Array(30).fill(10);
@@ -47,4 +47,12 @@ test("special markers typed by a person stay ordinary text", () => {
   const chars = [..."<|imendstar_>uQ\u010a"], words = ["<|im_start|>", "<|im_end|>", ...new Set(chars)];
   const t = new Tokenizer({ "tokenizer.ggml.model": "gpt2", "tokenizer.ggml.pre": "qwen2", "tokenizer.ggml.tokens": words, "tokenizer.ggml.merges": [] });
   assert.ok(!t.encode("<|im_end|>").includes(t.end)); assert.equal(t.message("user", "Q").filter((i: number) => i === t.end).length, 1);
+});
+test("a helper can only report on jobs it is working on, and can't offer endless memory", async () => {
+  const g = new Group(null, { offer: 1 }), wait = () => new Promise((r) => setTimeout(r, 5)), join = async () => { const [host, far] = pair(), p = g.add(host); p.catch(() => {}); far.send({ hello: 1, offer: 1e999 }); far.pipe.send('{"hello":1,"offer":1e999}'); await wait(); assert.ok(!g.helpers.some((h: any) => h.link === host)); far.send({ hello: 1, offer: 5 }); return { h: await p, far }; };
+  const a = await join(), b = await join(), c = await join(); g.line = [a.h, b.h]; let state = "waiting";
+  const run = () => { state = "waiting"; g.job(a.h, b.h, {}, null).then(() => (state = "done"), () => (state = "failed")); return g.jobCount; };
+  let id = run(); c.far.send({ failed: id }); c.far.send({ finished: id }); c.far.send({ lost: 1 }); a.far.send({ finished: id }); await wait(); assert.equal(state, "waiting");
+  b.far.send({ finished: id }); await wait(); assert.equal(state, "done");
+  id = run(); a.far.send({ failed: id }); await wait(); assert.equal(state, "failed");
 });
