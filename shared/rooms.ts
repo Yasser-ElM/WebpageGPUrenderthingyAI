@@ -1,8 +1,8 @@
 import { Hub } from "./hub.js";
-import { LOCKED_LIMITS, SlidingWindow, cleanName, netOf } from "./limits.js";
+import { LOCKED_LIMITS, SPLIT_LIMITS, SlidingWindow, cleanName, netOf } from "./limits.js";
 import type { LogFn } from "./log.js";
 import type { MetricsDelta } from "./metrics.js";
-import { MODELS } from "./models.js";
+import { ALL_MODELS, MODELS } from "./models.js";
 import type { OpsResult } from "./ops.js";
 
 /**
@@ -53,7 +53,7 @@ const hashCode = (id: string, code: string) => sha256(`${id}:${tidy(code)}`);
 export interface NewRoom { name?: unknown; model?: unknown; locked?: unknown }
 /** Returns null if the model is not on the list. Without one, the smallest is used. */
 export async function newRoom(o: NewRoom, now = Date.now()): Promise<{ record: RoomRecord; code: string | null; ownerKey: string } | null> {
-  const model = o.model === undefined ? MODELS[0].id : MODELS.find((m) => m.id === o.model)?.id;
+  const model = o.model === undefined ? MODELS[0].id : ALL_MODELS.find((m) => m.id === o.model)?.id;
   if (!model) return null;
   const id = randomToken(9), code = o.locked === true ? newCode() : null, ownerKey = randomToken(16);
   return { record: { id, name: cleanName(o.name, "Untitled room"), model, codeHash: code && (await hashCode(id, code)), ownerHash: await sha256(ownerKey), createdAt: now, lastUsedAt: now }, code, ownerKey };
@@ -81,9 +81,9 @@ export class Room {
   }
   /** Limits depend on whether the room is locked, so locking and unlocking start a fresh Hub. */
   private open(): void {
-    const { log, verifyHuman } = this.hooks, { id, model, codeHash } = this.record, locked = codeHash !== null;
+    const { log, verifyHuman } = this.hooks, { id, model, codeHash } = this.record, locked = codeHash !== null, split = ALL_MODELS.some((m) => m.id === model && m.split);
     const hub: Hub = new Hub({
-      model, now: this.now, ...(locked ? { limits: LOCKED_LIMITS } : { verifyHuman }), // knowing the code already proves access
+      model, now: this.now, limits: { ...(locked && LOCKED_LIMITS), ...(split && SPLIT_LIMITS) }, ...(!locked && { verifyHuman }), // knowing the code already proves access
       log: log && ((level, event, fields) => log(level, event, { room: id, ...fields })),
       authorize: async (code, ip) => {
         const bad = await this.check(code, ip);

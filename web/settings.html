@@ -39,6 +39,10 @@ $("models").onclick = async () => {
       const b = el("button", { textContent: "Delete" }), li = el("li", {}, el("span", { textContent: `${m.label}, ${m.downloadGB} GB` }), b);
       twoStep(b, "Delete the saved copy?", async () => { await w.deleteModelAllInfoInCache(m.id); li.remove(); }); return li;
     }) : ["No models saved in this browser yet."]));
+    if (await caches.has("split-engine-v1").catch(() => false)) {
+      const b = el("button", { textContent: "Delete" }), li = el("li", {}, el("span", { textContent: "Parts of split models" }), b);
+      twoStep(b, "Delete the saved parts?", async () => { await caches.delete("split-engine-v1"); li.remove(); }); if (!have.length) $("cached").textContent = ""; $("cached").append(li);
+    }
   } catch { $("cached").textContent = "Couldn't load the model library. Check your connection."; }
   $("models").disabled = false;
 };

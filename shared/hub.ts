@@ -1,7 +1,8 @@
 import { HEARTBEAT_TIMEOUT_MS, isHealthy, pickWorker, updateLatency, type WorkerInfo } from "./balancer.js";
 import { LIMITS, SlidingWindow, cleanName, netOf, validateChat, type ChatTurn, type Limits } from "./limits.js";
-import { MODELS, SYSTEM_PROMPT, type ModelInfo } from "./models.js";
+import { ALL_MODELS, MODELS, SYSTEM_PROMPT, type ModelInfo } from "./models.js";
 import { nullLogger, type LogFn } from "./log.js";
+import { MAX_OFFER_GB, SplitGroup } from "./split.js";
 import { Metrics, summarize, toPrometheus } from "./metrics.js";
 
 /** Minimal transport so the same Hub runs under Node (ws) and Cloudflare Durable Objects. */
@@ -31,7 +32,7 @@ interface Peer {
   role: "new" | "verifying" | "worker" | "client" | "closed";
   worker?: WorkerEntry; client?: ClientEntry;
 }
-interface WorkerEntry extends WorkerInfo { peer: Peer; name: string; served: number; tab: string }
+interface WorkerEntry extends WorkerInfo { peer: Peer; name: string; served: number; tab: string; mid: string; offerGB: number; send(o: object): void }
 /** A device that stopped by itself. Kept in the list for a while so people can see why it is gone. */
 interface Sleeper { id: string; name: string; model: string; served: number; since: number; state: "asleep" | "silent" }
 const SLEEPER_MS = 10 * 60_000, MAX_SLEEPERS = 20;
@@ -40,6 +41,10 @@ interface Job {
   id: string; client: ClientEntry; model: string; messages: ChatTurn[];
   worker?: WorkerEntry; queuedAt: number; dispatchedAt: number;
   gotFirst: boolean; chars: number; attempts: number; tried: Set<string>; firstAt: number; timer?: ReturnType<typeof setTimeout>;
+}
+
+async function groupId(tab: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(tab))); return [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
 // NOTE: prompts and replies are only held in memory while a job runs. Nothing is logged or stored.
@@ -58,6 +63,9 @@ export class Hub {
   private models: ModelInfo[];
   private toldPeople = 0;
   private log: LogFn;
+  /** Set when this hub runs one model split across its computers. */
+  private split?: SplitGroup<WorkerEntry>;
+  private telling?: ReturnType<typeof setTimeout>;
 
   constructor(private opts: HubOptions = {}) {
     this.lim = { ...LIMITS, ...opts.limits };
@@ -65,7 +73,8 @@ export class Hub {
     this.connLimiter = new SlidingWindow(this.lim.perConnPerMin, 60_000);
     this.metrics = new Metrics(() => this.now());
     this.log = opts.log ?? nullLogger;
-    this.models = opts.model ? MODELS.filter((m) => m.id === opts.model) : MODELS;
+    this.models = opts.model ? ALL_MODELS.filter((m) => m.id === opts.model) : MODELS;
+    if (opts.model && this.models[0]?.split) this.split = new SplitGroup(() => this.now(), () => this.splitChanged());
   }
   private now(): number { return (this.opts.now ?? Date.now)(); }
 
@@ -100,6 +109,7 @@ export class Hub {
         this.reportError(j, "timeout", "Nobody was free in time. Try again.");
       }
     }
+    this.split?.sweep();
     this.ipLimiter.sweep(now); this.connLimiter.sweep(now);
     if (this.clients.size !== this.toldPeople) this.broadcastStats(); else this.opts.onChange?.();
     if (this.peers.size === 0 && this.sweeper) { clearInterval(this.sweeper); this.sweeper = undefined; }
@@ -111,6 +121,7 @@ export class Hub {
       type: "stats",
       queued: this.queue.length,
       people: this.clients.size,
+      ...(this.split && { split: this.split.view() }),
       models: this.models.map((m) => {
         const ws = [...this.workers.values()].filter((w) => w.model === m.id && isHealthy(w, now));
         return { id: m.id, workers: ws.length, busy: ws.filter((w) => w.inflight > 0).length };
@@ -140,7 +151,7 @@ export class Hub {
   devices() {
     const now = this.now();
     return [
-      ...[...this.workers.values()].map((w) => ({ id: w.id, name: w.name, model: w.model, state: !isHealthy(w, now) ? "silent" as const : w.inflight > 0 ? "busy" as const : "idle" as const, served: w.served, latencyMs: w.served ? Math.round(w.latencyMs) : null })),
+      ...[...this.workers.values()].map((w) => ({ id: w.id, name: w.name, model: w.model, state: !isHealthy(w, now) ? "silent" as const : w.inflight > 0 ? "busy" as const : "idle" as const, served: w.served, latencyMs: w.served ? Math.round(w.latencyMs) : null, ...(this.split && { offerGB: w.offerGB, place: this.split.place(w.mid) }) })),
       ...[...this.sleepers.values()].map(({ since: _since, ...s }) => ({ ...s, latencyMs: null })),
     ];
   }
@@ -177,6 +188,12 @@ export class Hub {
     try { peer.conn.close(code, reason); } catch { /* already closed */ }
     this.cleanup(peer);
   }
+  /** A group reports often while it loads, so chat tabs hear about it at most every 300 ms. Waiting chats start straight away. */
+  private splitChanged(): void {
+    for (const w of this.workers.values()) w.maxConcurrent = this.split!.slots(w);
+    this.dispatch();
+    this.telling ??= setTimeout(() => { this.telling = undefined; if (this.peers.size) this.broadcastStats(); }, 300);
+  }
   private broadcastStats(): void {
     const s = this.stats(); this.toldPeople = this.clients.size;
     for (const c of this.clients) this.send(c.peer, s);
@@ -184,7 +201,7 @@ export class Hub {
   }
   /** A model's own output limits where it has them, otherwise the defaults. */
   private outputLimits(model: string): Pick<Limits, "maxOutputTokens" | "maxOutputChars" | "jobTimeoutMs"> & Pick<ModelInfo, "thinks"> {
-    const m = MODELS.find((x) => x.id === model);
+    const m = ALL_MODELS.find((x) => x.id === model);
     return { thinks: m?.thinks, maxOutputTokens: m?.maxOutputTokens ?? this.lim.maxOutputTokens, maxOutputChars: m?.maxOutputChars ?? this.lim.maxOutputChars, jobTimeoutMs: m?.jobTimeoutMs ?? this.lim.jobTimeoutMs };
   }
   private count(set: Iterable<{ peer: Peer }>, ip: string): number {
@@ -217,11 +234,20 @@ export class Hub {
     if (m.role === "worker") {
       if (typeof m.model !== "string" || !this.allowed(m.model)) { this.send(peer, { type: "error", code: "bad_model", message: "Unknown model" }); return this.drop(peer, 1008, "bad model"); }
       if (this.count(this.workers.values(), peer.ip) >= this.lim.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "Too many sharing tabs from your network" }); return this.drop(peer, 1008, "too many workers"); }
-      const w: WorkerEntry = { id: peer.id, model: m.model, inflight: 0, maxConcurrent: 1, latencyMs: 1000, lastSeen: this.now(), peer, name: cleanName(m.name, "Unnamed device"), served: 0, tab: typeof m.tab === "string" ? m.tab.slice(0, 40) : peer.id };
+      const offerGB = typeof m.offerGB === "number" && m.offerGB > 0 && m.offerGB <= MAX_OFFER_GB ? m.offerGB : 0;
+      if (this.split && !offerGB) { this.send(peer, { type: "error", code: "bad_model", message: "This room splits its model, so say how much graphics memory you offer. Reload the page and try again." }); return this.drop(peer, 1008, "bad offer"); }
+      const tab = typeof m.tab === "string" ? m.tab.slice(0, 40) : this.split ? crypto.randomUUID() : peer.id;
+      // The same tab keeps its place in the group when it reconnects. Others see only this hash, so they can't pose as it.
+      if (this.split) peer.role = "verifying"; // nothing else is accepted while the hash is worked out
+      const mid = this.split ? await groupId(tab) : ""; if ((peer.role as string) === "closed") return;
+      if (this.count(this.workers.values(), peer.ip) >= this.lim.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "Too many sharing tabs from your network" }); return this.drop(peer, 1008, "too many workers"); } // others may have joined meanwhile
+      const w: WorkerEntry = { id: peer.id, model: m.model, inflight: 0, maxConcurrent: this.split ? 0 : 1, mid, offerGB, send: (o) => this.send(peer, o), latencyMs: 1000, lastSeen: this.now(), peer, name: cleanName(m.name, "Unnamed device"), served: 0, tab };
       w.served = this.sleepers.get(w.tab)?.served ?? 0; this.sleepers.delete(w.tab);
       peer.role = "worker"; peer.worker = w; this.workers.set(w.id, w);
       this.metrics.inc("workers_registered"); this.log("info", "worker_joined", { worker: w.id, model: w.model });
       this.send(peer, { type: "registered", id: w.id });
+      const old = this.split?.join(mid, w, m.linked === true, m.leading === true);
+      if (old) this.drop(old.peer, 1000, "replaced by a newer connection");
       this.broadcastStats(); this.dispatch();
     } else if (m.role === "client") {
       const full = () => {
@@ -263,6 +289,7 @@ export class Hub {
     let inflight = 0;
     for (const cl of this.clients) if (cl.peer.ip === peer.ip && cl.job) inflight++;
     if (inflight >= this.lim.maxInflightPerIp) return err("rate_limited", "Too many requests in progress.");
+    if (this.split && !this.split.ready) return err("no_workers", "The model isn't loaded yet.");
     if (![...this.workers.values()].some((w) => w.model === m.model && isHealthy(w, now))) return err("no_workers", "Nobody is sharing this model right now.");
     if (this.queue.length >= this.lim.queueMax) return err("busy", "The queue is full. Try again soon.");
     const job: Job = { id: crypto.randomUUID(), client: c, model: m.model, messages: v.messages, queuedAt: now, dispatchedAt: 0, gotFirst: false, chars: 0, attempts: 0, tried: new Set(), firstAt: 0 };
@@ -287,7 +314,7 @@ export class Hub {
       this.log("info", "job_dispatched", { job: j.id, worker: w.id, model: j.model, queueWaitMs: now - j.queuedAt, attempt: j.attempts });
       const { thinks, maxOutputTokens } = this.outputLimits(j.model);
       // DeepSeek's model card says not to use a system prompt with R1 models.
-      this.send(w.peer, { type: "job", id: j.id, messages: thinks ? j.messages : [{ role: "system", content: SYSTEM_PROMPT }, ...j.messages], maxTokens: maxOutputTokens });
+      this.send(w.peer, { type: "job", id: j.id, messages: thinks ? j.messages : [{ role: "system", content: SYSTEM_PROMPT }, ...j.messages], maxTokens: maxOutputTokens, ...(this.split && { chat: j.client.peer.id }) });
       this.send(j.client.peer, { type: "routed" });
     }
   }
@@ -298,6 +325,7 @@ export class Hub {
     if (m.type === "heartbeat") return;
     // The browser is about to freeze the tab: hand its work to another device now, not after the heartbeat timeout.
     if (m.type === "sleeping") { this.rest(w, "asleep"); this.metrics.inc("workers_slept"); return this.drop(peer, 1000, "asleep"); }
+    if (this.split?.message(w.mid, m)) return;
     if (typeof m.id !== "string") return;
     const job = this.jobs.get(m.id);
     if (!job || job.worker !== w) return;
@@ -379,18 +407,19 @@ export class Hub {
     if (peer.role === "closed") return;
     const role = peer.role; peer.role = "closed"; this.peers.delete(peer);
     if (role === "worker" && peer.worker) {
-      const w = peer.worker; this.workers.delete(w.id);
+      const w = peer.worker; this.workers.delete(w.id); this.split?.leave(w.mid, w);
       this.metrics.inc("workers_lost"); this.log("info", "worker_left", { worker: w.id, model: w.model, inflight: w.inflight });
       for (const j of [...this.jobs.values()]) {
         if (j.worker !== w) continue;
         if (j.timer) clearTimeout(j.timer);
         this.jobs.delete(j.id); j.worker = undefined; j.tried.add(w.id);
         if (j.attempts < this.lim.maxRetries) this.requeue(j, "worker_lost"); // retry on another donor; a partial answer is discarded via "restart"
-        else { j.client.job = undefined; this.reportError(j, "worker_lost", "The device answering went offline. Try again."); }
+        else { j.client.job = undefined; this.reportError(j, "worker_lost", this.split ? "The computer leading this room left, so your answer was lost. Ask again once the model is back." : "The device answering went offline. Try again."); }
       }
       this.broadcastStats(); this.dispatch();
     } else if (role === "client" && peer.client) {
       const c = peer.client; this.clients.delete(c);
+      this.split?.lead?.send({ type: "forget", chat: peer.id });
       if (c.job) {
         const qi = this.queue.indexOf(c.job);
         if (qi >= 0) this.queue.splice(qi, 1);

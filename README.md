@@ -21,6 +21,8 @@ LAN_HOST=<your computer's address> docker compose up -d   # or Docker
 ```
 Your browser opens at `http://localhost:8080`: start a room and open its address on your other computers. They join over HTTPS with a certificate the server makes itself, because WebGPU needs HTTPS. Details, settings and tunnels: `docs/SELF_HOSTING.md`.
 
+**Split rooms:** a room can also cut one big model into parts, one per computer, to run a model none of them could run alone. It is slower, and answers pause if a computer leaves. `/split` is the engine's test page. See `docs/SPLIT_MODEL.md`.
+
 ## Pages
 | Page | What it does |
 |---|---|
@@ -52,7 +54,7 @@ npm run dev                      # http://localhost:8080
 
 WebGPU only works on `localhost` or HTTPS. For a second laptop, use `npm start` (see above) or the deployed site.
 
-`npm test` runs the unit tests (49). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
+`npm test` runs the unit tests (73). `npm run smoke` boots the server in both modes and routes requests end to end (add `-- http://localhost:8787` to test a running `dev:cf`). `npm run loadtest` runs the load test (about 4 minutes). `npm run typecheck` checks both the Node and Worker builds.
 `npm run dev:cf` runs the real Cloudflare Worker locally (needs `wrangler`, installed by `npm install`).
 
 ## Deploy to Cloudflare (free plan)

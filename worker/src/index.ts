@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { Directory } from "../../shared/directory.js";
 import { LIMITS, SlidingWindow, netOf } from "../../shared/limits.js";
-import { MODELS } from "../../shared/models.js";
+import { MODELS, SPLIT_MODELS } from "../../shared/models.js";
 import { handleOps } from "../../shared/ops.js";
 import { jsonLogger } from "../../shared/log.js";
 import { MAX_ROOMS, ROOM_CREATE_PER_HOUR, ROOM_ID_RE, ROOM_IDLE_MS, Room, card, handleRooms, newRoom, refuse, type Fail, type RoomCard, type RoomInfo, type RoomLive, type RoomRecord, type RoomReport } from "../../shared/rooms.js";
@@ -31,7 +31,7 @@ export default {
     const main = () => env.HUB.getByName("main");                 // the list of rooms
     const room = (id: string) => env.HUB.getByName(`room:${id}`); // one Durable Object per room
     if (url.pathname === "/api/config") {
-      return Response.json({ mode: "hosted", models: MODELS, turnstileSiteKey: env.TURNSTILE_SITEKEY || null, limits: { maxPromptChars: LIMITS.maxPromptChars }, addresses: [] }, { headers: { "cache-control": "no-store" } });
+      return Response.json({ mode: "hosted", models: MODELS, splitModels: SPLIT_MODELS, turnstileSiteKey: env.TURNSTILE_SITEKEY || null, limits: { maxPromptChars: LIMITS.maxPromptChars }, addresses: [] }, { headers: { "cache-control": "no-store" } });
     }
     if (url.pathname === "/healthz" || url.pathname === "/api/status" || url.pathname === "/metrics") {
       return main().fetch(request); // answered by the Durable Object, which owns the state
