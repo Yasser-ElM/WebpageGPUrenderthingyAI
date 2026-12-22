@@ -1,0 +1,41 @@
+// Direct connections between tabs (WebRTC). One connection per pair of tabs: a "beat" channel that
+// says "I'm alive", plus one channel per chat or sharing session. See shared/takeover.ts.
+const ICE = { iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] }; // tells a tab its public address; carries no chats
+
+function wrap(dc) {
+  const c = { send(d) { if (dc.readyState === "open") dc.send(d); }, close() { dc.close(); } };
+  dc.onmessage = (e) => c.onmessage?.(e.data);
+  dc.onclose = () => c.onclose?.();
+  return c;
+}
+
+export function makeLink(initiator, on) {
+  const pc = new RTCPeerConnection(ICE);
+  let beat, ended = false, ready = false; const early = [];
+  const end = () => { if (!ended) { ended = true; on.onclose(); pc.close(); } };
+  const useBeat = (dc) => { beat = dc; dc.onopen = () => on.onopen(); dc.onmessage = (e) => on.onbeat(e.data); dc.onclose = end; if (dc.readyState === "open") on.onopen(); };
+  pc.onicecandidate = (e) => { if (e.candidate) on.onnote({ ice: e.candidate.toJSON() }); };
+  pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "closed") end(); };
+  pc.ondatachannel = ({ channel: dc }) => {
+    if (dc.label === "beat") return useBeat(dc);
+    const c = wrap(dc);
+    if (dc.readyState === "open") on.onchannel(c); else dc.onopen = () => on.onchannel(c);
+  };
+  if (initiator) {
+    useBeat(pc.createDataChannel("beat"));
+    pc.createOffer().then((o) => pc.setLocalDescription(o)).then(() => { if (!ended) on.onnote({ offer: pc.localDescription.sdp }); }).catch(end);
+  }
+  const settle = async () => { ready = true; for (const c of early.splice(0)) await pc.addIceCandidate(c).catch(() => {}); };
+  return {
+    async note(d) {
+      try {
+        if (d.offer) { await pc.setRemoteDescription({ type: "offer", sdp: d.offer }); await settle(); await pc.setLocalDescription(await pc.createAnswer()); on.onnote({ answer: pc.localDescription.sdp }); }
+        else if (d.answer) { await pc.setRemoteDescription({ type: "answer", sdp: d.answer }); await settle(); }
+        else if (d.ice) { if (ready) await pc.addIceCandidate(d.ice).catch(() => {}); else early.push(d.ice); }
+      } catch { end(); }
+    },
+    channel: () => wrap(pc.createDataChannel("chat")),
+    beat(d) { if (beat?.readyState === "open") beat.send(d); },
+    close() { ended = true; pc.close(); },
+  };
+}
