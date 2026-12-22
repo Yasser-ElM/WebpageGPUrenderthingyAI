@@ -20,6 +20,7 @@ import { jsonLogger } from "../../shared/log.js";
 import { handleRooms, refuse } from "../../shared/rooms.js";
 import { RoomStore } from "./store.js";
 import { certificate, lanAddresses } from "./lan.js";
+import { forwardedIp, knownHost, sameOrigin } from "./guard.js";
 
 const SELF_HOST = process.argv.includes("--self-host");
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -32,7 +33,9 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR ?? path.join(ROOT, "data"));
 const IN_CONTAINER = fs.existsSync("/.dockerenv"); // its own addresses are useless to other devices
 const LAN_HOSTS = process.env.LAN_HOST ? process.env.LAN_HOST.split(",").map((s) => s.trim()).filter(Boolean) : IN_CONTAINER ? [] : lanAddresses();
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
-const SECURITY_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY" }; // keep in step with web/_headers
+// The same headers Cloudflare sends, minus "HTTPS only": with a self-made certificate that would lock people out.
+const SECURITY_HEADERS = fs.readFileSync(path.join(WEB_DIR, "_headers"), "utf8").split(/\r?\n/).filter((l) => /^\s+[\w-]+:/.test(l) && !/strict-transport/i.test(l)).map((l) => { const i = l.indexOf(":"); return [l.slice(0, i).trim(), l.slice(i + 1).trim()] as const; });
+const OWN_NAMES = [...LAN_HOSTS, ...(process.env.PUBLIC_URL ? [new URL(process.env.PUBLIC_URL).host] : [])];
 
 const log = process.env.QUIET ? undefined : jsonLogger();
 const rooms = new RoomStore(DATA_DIR, log);
@@ -40,7 +43,7 @@ setInterval(() => void rooms.expire(), 3600_000).unref();
 
 /** Where other devices can open this server. */
 const addresses = () => (process.env.PUBLIC_URL ? [new URL(process.env.PUBLIC_URL).origin] : HTTPS_PORT ? LAN_HOSTS.map((h) => `https://${h}:${HTTPS_PORT}`) : []);
-const ipOf = (req: http.IncomingMessage) => (process.env.TRUST_PROXY ? String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() : "") || req.socket.remoteAddress || "unknown";
+const ipOf = (req: http.IncomingMessage) => (process.env.TRUST_PROXY ? forwardedIp(req.headers["x-forwarded-for"]) : "") || req.socket.remoteAddress || "unknown";
 
 function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -52,8 +55,10 @@ function readBody(req: http.IncomingMessage): Promise<string> {
 }
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  for (const [k, v] of SECURITY_HEADERS) res.setHeader(k, v);
+  if (!knownHost(req.headers.host, OWN_NAMES)) { res.writeHead(421, { "content-type": "text/plain" }).end("This server doesn't know that name. If it is yours, set PUBLIC_URL to its address and restart."); return; }
+  if (!URL.canParse(req.url ?? "/", "http://x")) { res.writeHead(400).end("bad address"); return; }
   const url = new URL(req.url ?? "/", "http://x");
-  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
   const json = (o: unknown) => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
   if (url.pathname === "/api/config") return json({ mode: SELF_HOST ? "self-host" : "hosted", models: MODELS, turnstileSiteKey: null, limits: { maxPromptChars: LIMITS.maxPromptChars }, addresses: addresses() });
   const r = await handleRooms({ method: req.method ?? "GET", pathname: url.pathname, authorization: req.headers.authorization ?? null, contentType: req.headers["content-type"] ?? null, body: () => readBody(req) }, rooms.backend(ipOf(req), process.env.ADMIN_TOKEN))
@@ -71,8 +76,11 @@ const listener: http.RequestListener = (req, res) => { handle(req, res).catch((e
 const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.maxFrameChars * 4 });
 function attach(server: http.Server | https.Server): void {
   server.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url ?? "/", "http://x");
-    if (url.pathname !== "/ws") { socket.destroy(); return; }
+    socket.on("error", () => socket.destroy());
+    // Nothing here may throw: an error in this callback would stop the whole server.
+    const url = URL.canParse(req.url ?? "/", "http://x") ? new URL(req.url ?? "/", "http://x") : null;
+    if (url?.pathname !== "/ws") { socket.destroy(); return; }
+    if (!knownHost(req.headers.host, OWN_NAMES) || !sameOrigin(req.headers.origin, req.headers.host, process.env.PUBLIC_URL)) { socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); return; }
     wss.handleUpgrade(req, socket, head, (ws) => {
       const conn = { send: (d: string) => ws.send(d), close: (c?: number, r?: string) => ws.close(c, r) };
       ws.on("error", () => ws.terminate()); // "close" always follows

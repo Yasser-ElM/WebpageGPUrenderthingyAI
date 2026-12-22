@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Directory } from "../../shared/directory.js";
 import type { LogFn } from "../../shared/log.js";
-import { SlidingWindow } from "../../shared/limits.js";
+import { SlidingWindow, netOf } from "../../shared/limits.js";
 import { MAX_ROOMS, ROOM_CREATE_PER_HOUR, Room, card, newRoom, type RoomBackend, type RoomRecord } from "../../shared/rooms.js";
 
 /** Rooms for the Node server. Records (names, models and hashes, never the codes) are kept in one JSON file. */
@@ -31,7 +31,7 @@ export class RoomStore {
         if (this.rooms.size >= MAX_ROOMS) return { ok: false, code: "full" };
         const made = await newRoom(o);
         if (!made) return { ok: false, code: "bad_model" };
-        if (this.quota.take(ip, Date.now())) return { ok: false, code: "rate_limited" };
+        if (this.quota.take(netOf(ip), Date.now())) return { ok: false, code: "rate_limited" };
         this.open(made.record); this.write();
         return { ok: true, room: card(made.record), code: made.code, ownerKey: made.ownerKey };
       },
