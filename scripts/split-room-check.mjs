@@ -32,8 +32,8 @@ const reply = async (p, n) => { await p.waitForFunction((n) => document.querySel
 const words = (p, n) => p.waitForFunction((n) => (document.querySelectorAll(".msg")[1]?.textContent.length ?? 0) > n, n, { timeout: 45_000 });
 /** Two computers that only fit the model together. */
 async function group() {
-  const a = await person(), room = await start(a, true), b = await person(); await offer(a, 0.14, "Gaming PC"); await until(a, "sharetext", /needs about .* more from other/); await until(a, "note", /needs about/); check(await a.isDisabled("#send"), "can't ask before the model fits");
-  await enter(b, room); await offer(b, 0.12, "Old laptop"); await until(a, "sharetext", /Waiting for a chat/); await until(b, "sharetext", /runs layers/); return { a, b, room };
+  const a = await person(), room = await start(a, true), b = await person(); await offer(a, 0.11, "Gaming PC"); await until(a, "sharetext", /needs about .* more from other/); await until(a, "note", /needs about/); check(await a.isDisabled("#send"), "can't ask before the model fits");
+  await enter(b, room); await offer(b, 0.09, "Old laptop"); await until(a, "sharetext", /Waiting for a chat/); await until(b, "sharetext", /runs layers/); return { a, b, room };
 }
 const LONG = "Write a long story about a dragon who learns to cook.";
 const close = (...all) => Promise.all(all.map((p) => p.context().close()));
@@ -53,11 +53,11 @@ const runs = {
   async leave() {
     const { a, b, room } = await group(), c = await person(), d = await person(); await enter(c, room); await enter(d, room); const n = await say(c, LONG); await words(c, 40); await b.context().close();
     await until(c, "status", /^Paused/); const kept = await c.locator(".msg").last().innerText(); await shot(c, "paused"); check(true, `paused: ${await c.textContent("#status")}`);
-    await offer(d, 0.12, "Replacement"); await words(c, kept.length + 40); await c.click("#stop"); const all = await reply(c, n); check(all.startsWith(kept) && all.length > kept.length, `carried on from the same word (${kept.length} letters, then ${all.length})`); await close(a, c, d);
+    await offer(d, 0.09, "Replacement"); await words(c, kept.length + 40); await c.click("#stop"); const all = await reply(c, n); check(all.startsWith(kept) && all.length > kept.length, `carried on from the same word (${kept.length} letters, then ${all.length})`); await close(a, c, d);
   },
   async lead() {
     const { a, b, room } = await group(), c = await person(); await enter(c, room); await say(c, LONG); await words(c, 20); await a.context().close(); await c.waitForSelector(".msg.err"); check(/leading this room left/.test(await c.locator(".msg.err").innerText()), "people are told when the lead leaves");
-    await until(b, "sharetext", /Your computer leads this room/); check(true, "the other computer took over the lead"); const d = await person(); await enter(d, room); await offer(d, 0.14, "New one"); await c.waitForSelector("#send:enabled", { timeout: 45_000 });
+    await until(b, "sharetext", /Your computer leads this room/); check(true, "the other computer took over the lead"); const d = await person(); await enter(d, room); await offer(d, 0.11, "New one"); await c.waitForSelector("#send:enabled", { timeout: 45_000 });
     const r = await reply(c, await say(c, "What is the capital of France?")); check(/Paris/.test(r), `works again: ${JSON.stringify(r)}`); await close(b, c, d);
   },
   async blip() {
