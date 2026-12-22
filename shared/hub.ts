@@ -235,7 +235,7 @@ export class Hub {
       if (typeof m.model !== "string" || !this.allowed(m.model)) { this.send(peer, { type: "error", code: "bad_model", message: "Unknown model" }); return this.drop(peer, 1008, "bad model"); }
       if (this.count(this.workers.values(), peer.ip) >= this.lim.maxWorkersPerIp) { this.send(peer, { type: "error", code: "too_many_workers", message: "Too many sharing tabs from your network" }); return this.drop(peer, 1008, "too many workers"); }
       const offerGB = typeof m.offerGB === "number" && m.offerGB > 0 && m.offerGB <= MAX_OFFER_GB ? m.offerGB : 0;
-      if (this.split && !offerGB) { this.send(peer, { type: "error", code: "bad_model", message: "This room splits its model, so say how much graphics memory you offer. Reload the page and try again." }); return this.drop(peer, 1008, "bad offer"); }
+      if (this.split && !offerGB) { this.send(peer, { type: "error", code: "bad_model", message: "The page couldn't tell how much graphics memory this computer has. Reload it and try again." }); return this.drop(peer, 1008, "bad offer"); }
       const tab = typeof m.tab === "string" ? m.tab.slice(0, 40) : this.split ? crypto.randomUUID() : peer.id;
       // The same tab keeps its place in the group when it reconnects. Others see only this hash, so they can't pose as it.
       if (this.split) peer.role = "verifying"; // nothing else is accepted while the hash is worked out

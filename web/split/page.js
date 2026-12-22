@@ -2,6 +2,7 @@ import { $, copy } from "/app.js";
 import { openGpu } from "./gpu.js";
 import { Chat, Group, help, lively } from "./group.js";
 import { Link, LeftError, invite, join } from "./link.js";
+import { measure } from "./measure.js";
 import { SPLIT_MODELS } from "./models.js";
 import { ChatView } from "./chat.js";
 
@@ -9,26 +10,28 @@ const GB = 2 ** 30, q = new URLSearchParams(location.search);
 const slow = { delay: Math.min(1000, +q.get("delay") || 0), mbps: Math.max(0, +q.get("mbps") || 0) }; // pretend to be a slower connection
 const math = ["float", "int"].includes(q.get("math")) ? q.get("math") : undefined; // skips the speed test at loading
 const problem = (e) => { $("problem").textContent = e ? e.message ?? e : ""; };
-const options = (el, chosen) => { for (const n of [0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24]) el.add(new Option(`${n} GB`, n, n === chosen, n === chosen)); };
+/** Fills in what this computer can hold. The list is only for people who know better than the check. */
+const options = (list, line, { gb }) => { list.add(new Option("Automatic", gb)); for (const n of [0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24]) list.add(new Option(`${n} GB`, n)); line.textContent = `This computer can contribute about ${gb} GB of graphics memory. That's an estimate with some left free for your other apps. Closing games and other apps can raise it.`; };
 
 const helping = q.has("help") || location.hash.length > 20;
-$(helping ? "helper" : "host").hidden = false;
 if (helping) { $("swap").href = "/split"; $("swap").textContent = "Start your own group instead"; }
 const gpu = await openGpu().catch((e) => { problem(e); for (const b of document.querySelectorAll("main button")) b.disabled = true; });
 if (gpu) {
   gpu.device.lost.then((i) => { if (i.reason !== "destroyed") problem("The graphics card stopped responding. Reload this page."); });
   if (gpu.software) problem("No graphics card is being used here, so this will be very slow.");
-  (helping ? helperPage : hostPage)();
-}
+  const spare = await measure().catch(problem); $("checking").hidden = true;
+  // The test helper is on the same computer as the Host, so it only takes a third.
+  if (spare) { if (+q.get("gb") > 0) spare.gb = +q.get("gb"); /* for testing: pretend to have this much */ else if (q.get("help")) spare.gb = Math.max(0.1, Math.floor(spare.gb * 10 / 3) / 10); $(helping ? "helper" : "host").hidden = false; (helping ? helperPage : hostPage)(spare); }
+} else $("checking").hidden = true;
 
-function helperPage() {
-  options($("lend"), 2); let link = null; const view = new ChatView($("thread"));
+function helperPage(spare) {
+  options($("lend"), $("hspare"), spare); let link = null; const view = new ChatView($("thread"));
   $("private").textContent = "Only you see this chat. The Host's computer reads your questions to answer them, so don't ask anything you'd hide from the Host.";
   $("stop").onclick = () => link?.send({ stop: 1 });
   $("form").onsubmit = (ev) => { ev.preventDefault(); const text = $("text").value.trim(); if (!text || !link || link.closed) return; link.send({ ask: text }); $("text").value = ""; };
   const run = (ch) => {
     link = new Link(ch, slow); $("replying").hidden = true; $("leave").hidden = false; $("join").hidden = true; $("lend").disabled = true; $("hstate").textContent = "Connected. Waiting for the model to be loaded."; let words = 0, at = "";
-    help(link, gpu.device, { offer: +$("lend").value * GB, slow, math, name: gpu.name, smooth: () => $("hsmooth").checked, onChat(m) {
+    help(link, gpu.device, { offer: +$("lend").value * GB, speed: spare.speed, slow, math, name: gpu.name, smooth: () => $("hsmooth").checked, onChat(m) {
       if (m.show === "full") problem("You already have questions waiting. Try again in a moment."); else if (m.show === "busy") $("stop").hidden = !m.on; else { if (m.show !== "q" && m.show !== "t" && m.show !== "end") $("chat").hidden = m.show !== "open"; view.apply(m); }
     }, onState(s) {
       if (s.to) at = `layers ${s.from + 1} to ${s.to} of ${s.layers}`;
@@ -54,12 +57,12 @@ function helperPage() {
   };
 }
 
-function hostPage() {
+function hostPage(spare) {
   for (const m of SPLIT_MODELS) $("model").add(new Option(`${m.label}, ${m.gb} GB`, m.id)); if (SPLIT_MODELS.some((m) => m.id === q.get("model"))) $("model").value = q.get("model");
-  options($("offer"), 2);
+  options($("offer"), $("spare"), spare);
   $("private").textContent = "Only you see this chat. Everyone else in the group has their own.";
   let loading = null, shares = [], room = null, count = 0; const waiting = new Set(), view = new ChatView($("thread"));
-  const group = new Group(gpu.device, { offer: +$("offer").value * GB, math, half: !q.has("full"), onAsk: (h, text) => { if (text.trim() && text.length <= 2000 && !$("chat").hidden) ask(h.person, text.trim()); }, onStop: (h) => h.person?.now?.abort(), onChange: (left) => {
+  const group = new Group(gpu.device, { offer: +$("offer").value * GB, speed: spare.speed, math, half: !q.has("full"), onAsk: (h, text) => { if (text.trim() && text.length <= 2000 && !$("chat").hidden) ask(h.person, text.trim()); }, onStop: (h) => h.person?.now?.abort(), onChange: (left) => {
     if (left?.person) { left.person.gone = true; left.person.waiting = []; left.person.now?.abort(); group.forget(left.person.chat); }
     draw(); if (!left) { for (const go of [...waiting]) go(); if (group.ready && !loading) $("state").textContent = ready(); return; }
     $("state").textContent = `${left.name} left.`;
@@ -69,12 +72,13 @@ function hostPage() {
   const person = (show) => ({ chat: new Chat(group), show, waiting: [], now: null });
   const me = person((m) => m.show === "busy" ? ($("stop").hidden = !m.on) : view.apply(m)), people = () => [me, ...group.helpers.map((h) => h.person).filter(Boolean)];
 
+  const gb = (n) => Math.floor(n / GB * 100) / 100;
   function draw() {
-    const row = (name, offer, part, p) => { const tr = $("members").insertRow(); for (const t of [name, `${offer / GB} GB`, !part ? "No layers yet" : part.to === part.from ? "Not needed" : `Layers ${part.from + 1} to ${part.to}${p < 1 ? `, loading ${Math.floor(p * 100)}%` : ""}`]) tr.insertCell().textContent = t; };
+    const row = (name, offer, part, p) => { const tr = $("members").insertRow(); for (const t of [name, `About ${gb(offer)} GB`, !part ? "No layers yet" : part.to === part.from ? "Not needed" : `Layers ${part.from + 1} to ${part.to}${p < 1 ? `, loading ${Math.floor(p * 100)}%` : ""}`]) tr.insertCell().textContent = t; };
     $("members").replaceChildren(); const known = loading || group.ready;
     row("This computer", group.offer, known && group.parts?.[0], shares[0]); group.helpers.forEach((h, i) => row(h.name, h.offer, known && h.to !== undefined && h, shares[i + 1]));
-    const m = SPLIT_MODELS.find((x) => x.id === $("model").value), have = (group.offer + group.helpers.reduce((a, h) => a + h.offer, 0)) / GB;
-    $("fit").textContent = `The group offers ${have} GB. This model needs about ${m.gb} GB plus some working space on each computer.`;
+    const m = SPLIT_MODELS.find((x) => x.id === $("model").value), have = (group.offer + group.helpers.reduce((a, h) => a + h.offer, 0));
+    $("fit").textContent = `Together these computers can hold about ${gb(have)} GB. This model needs about ${m.gb} GB plus some working space on each computer.`;
     for (const id of ["load", "model", "offer"]) $(id).disabled = !!loading || people().some((p) => p.now);
   }
 
@@ -110,7 +114,7 @@ function hostPage() {
         else if (data.from) { const i = await invite(); open.set(data.from, i); bc.postMessage({ to: data.from, code: i.code }); }
       } catch (e) { problem(e); } };
     }
-    window.open(`/split?help=${room}${slow.delay ? `&delay=${slow.delay}` : ""}${slow.mbps ? `&mbps=${slow.mbps}` : ""}${math ? `&math=${math}` : ""}`);
+    window.open(`/split?help=${room}${slow.delay ? `&delay=${slow.delay}` : ""}${slow.mbps ? `&mbps=${slow.mbps}` : ""}${math ? `&math=${math}` : ""}${q.get("gb") ? `&gb=${+q.get("gb")}` : ""}`);
   };
   let pending = null;
   const closeInvite = () => { $("inviting").hidden = true; $("add").disabled = false; $("paste").value = ""; pending = null; };
