@@ -10,6 +10,9 @@ export const LIMITS = {
   maxInflightPerIp: 2,
   maxWorkersPerIp: 4,
   maxClientsPerIp: 6,
+  helloTimeoutMs: 10_000,       // a connection that never says what it wants is closed
+  maxMsgsPer10s: 100,           // messages from a chat tab, or from anyone who has not joined yet
+  maxWorkerMsgsPer10s: 5_000,   // a sharing computer sends one per word piece
   queueMax: 50,
   queueTimeoutMs: 45_000,
   jobTimeoutMs: 120_000,
@@ -20,6 +23,18 @@ export type Limits = { [K in keyof typeof LIMITS]: number };
 
 /** A locked room needs a code, and its members often share one IP (home, classroom). */
 export const LOCKED_LIMITS: Partial<Limits> = { perIpPerMin: 120, perConnPerMin: 20, maxInflightPerIp: 32, maxWorkersPerIp: 40, maxClientsPerIp: 40 };
+
+/**
+ * The key for per-IP limits. One IPv6 home gets at least 2^64 addresses (a "/64") and can use a new one
+ * for every request, so the whole block counts as one visitor.
+ */
+export function netOf(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip); if (v4) return v4[1];
+  const [head, tail] = ip.split("%")[0].split("::").map((p) => p.split(":").filter(Boolean));
+  const all = tail ? [...head, ...Array<string>(Math.max(0, 8 - head.length - tail.length)).fill("0"), ...tail] : head;
+  return all.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(":") + "::/64";
+}
 
 /** Names typed by people: strip control and bidi characters, collapse spaces, cap the length. */
 export function cleanName(v: unknown, fallback: string): string {

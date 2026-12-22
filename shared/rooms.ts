@@ -1,5 +1,5 @@
 import { Hub } from "./hub.js";
-import { LOCKED_LIMITS, SlidingWindow, cleanName } from "./limits.js";
+import { LOCKED_LIMITS, SlidingWindow, cleanName, netOf } from "./limits.js";
 import type { LogFn } from "./log.js";
 import type { MetricsDelta } from "./metrics.js";
 import { MODELS } from "./models.js";
@@ -105,7 +105,8 @@ export class Room {
     return turn;
   }
   private checking: Promise<unknown> = Promise.resolve();
-  private async checkNow(code: string | undefined, ip: string): Promise<FailCode | null> {
+  private async checkNow(code: string | undefined, addr: string): Promise<FailCode | null> {
+    const ip = netOf(addr);
     if (this.gone) return "no_room";
     if (this.record.codeHash === null) return null;
     if (!code) return "need_code";

@@ -80,7 +80,7 @@ async function startUser(ip = nextIp()): Promise<User> {
   ws.on("close", () => pending?.({ kind: "disconnected", total: performance.now() - t0, firstToken: first, retried }));
   return {
     ws, ip,
-    ask: () => new Promise((res) => { pending = res; t0 = performance.now(); first = null; retried = false; ws.send(JSON.stringify({ type: "chat", model: MODEL, messages: [{ role: "user", content: "load test" }] })); }),
+    ask: () => new Promise((res) => { if (ws.readyState !== 1) return res({ kind: "disconnected", total: 0, firstToken: null, retried: false }); pending = res; t0 = performance.now(); first = null; retried = false; ws.send(JSON.stringify({ type: "chat", model: MODEL, messages: [{ role: "user", content: "load test" }] })); }),
     close: () => ws.close(1000),
   };
 }
