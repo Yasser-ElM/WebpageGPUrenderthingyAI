@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-21T18:33:01.620Z",
+  "generatedAt": "2026-12-22T04:50:55.941Z",
   "environment": {
-    "node": "v22.23.5",
+    "node": "v22.24.0",
     "cpus": 4,
     "cpuModel": "Intel(R) Xeon(R) Processor @ 2.30GHz",
-    "platform": "linux 6.18.44-fc-v3140",
+    "platform": "linux 6.18.44-fc-v4990",
     "note": "server, simulated donors and simulated users share one machine over loopback"
   },
   "simulatedDonor": {
@@ -21,29 +21,29 @@
         "ok": 100
       },
       "successRate": 1,
-      "throughputPerSec": 0.82,
-      "wallSeconds": 121.3,
+      "throughputPerSec": 0.83,
+      "wallSeconds": 121,
       "firstTokenMs": {
         "n": 100,
-        "p50": 255,
-        "p95": 293,
-        "p99": 297,
-        "max": 300
+        "p50": 248,
+        "p95": 297,
+        "p99": 300,
+        "max": 301
       },
       "totalMs": {
         "n": 100,
-        "p50": 1212,
-        "p95": 1272,
-        "p99": 1286,
-        "max": 1302
+        "p50": 1206,
+        "p95": 1269,
+        "p99": 1282,
+        "max": 1283
       },
       "retriedAndSucceeded": 0,
       "overheadMs": {
         "n": 100,
         "p50": 1,
         "p95": 2,
-        "p99": 3,
-        "max": 10
+        "p99": 2,
+        "max": 7
       },
       "note": "overhead = user-measured total minus the donor's own measured processing time for that request: routing + queue + two WebSocket hops over loopback"
     },
@@ -54,26 +54,26 @@
         "ok": 500
       },
       "successRate": 1,
-      "throughputPerSec": 13.57,
-      "wallSeconds": 36.9,
+      "throughputPerSec": 13.63,
+      "wallSeconds": 36.7,
       "firstTokenMs": {
         "n": 500,
-        "p50": 1969,
-        "p95": 2608,
-        "p99": 3140,
-        "max": 3357
+        "p50": 2023,
+        "p95": 2681,
+        "p99": 2979,
+        "max": 3614
       },
       "totalMs": {
         "n": 500,
-        "p50": 2924,
-        "p95": 3539,
-        "p99": 4091,
-        "max": 4301
+        "p50": 2979,
+        "p95": 3630,
+        "p99": 3921,
+        "max": 4573
       },
       "retriedAndSucceeded": 0,
       "donors": 20,
       "users": 100,
-      "peakQueueDepth": 46,
+      "peakQueueDepth": 49,
       "donorCapacityPerSec": 16.5,
       "jobsPerDonor": {
         "n": 20,
@@ -91,21 +91,21 @@
         "busy": 60
       },
       "successRate": 0.5,
-      "throughputPerSec": 8.12,
+      "throughputPerSec": 8.1,
       "wallSeconds": 7.4,
       "firstTokenMs": {
         "n": 60,
-        "p50": 2734,
-        "p95": 6324,
-        "p99": 6426,
-        "max": 6426
+        "p50": 2802,
+        "p95": 6287,
+        "p99": 6448,
+        "max": 6448
       },
       "totalMs": {
         "n": 60,
-        "p50": 3721,
-        "p95": 7283,
-        "p99": 7386,
-        "max": 7386
+        "p50": 3754,
+        "p95": 7259,
+        "p99": 7405,
+        "max": 7405
       },
       "retriedAndSucceeded": 0,
       "donors": 10,
@@ -119,21 +119,21 @@
         "ok": 400
       },
       "successRate": 1,
-      "throughputPerSec": 12.49,
-      "wallSeconds": 32,
+      "throughputPerSec": 12.89,
+      "wallSeconds": 31,
       "firstTokenMs": {
         "n": 400,
-        "p50": 1637,
-        "p95": 3379,
-        "p99": 3654,
-        "max": 3741
+        "p50": 1652,
+        "p95": 3590,
+        "p99": 3801,
+        "max": 3948
       },
       "totalMs": {
         "n": 400,
-        "p50": 2601,
-        "p95": 4341,
-        "p99": 4599,
-        "max": 4710
+        "p50": 2629,
+        "p95": 4557,
+        "p99": 4758,
+        "max": 4929
       },
       "retriedAndSucceeded": 6,
       "donorsKilled": 6,
@@ -147,21 +147,21 @@
         "ok": 60
       },
       "successRate": 1,
-      "throughputPerSec": 4.56,
-      "wallSeconds": 13.2,
+      "throughputPerSec": 4.52,
+      "wallSeconds": 13.3,
       "firstTokenMs": {
         "n": 60,
-        "p50": 971,
-        "p95": 1969,
-        "p99": 2548,
-        "max": 2548
+        "p50": 974,
+        "p95": 1871,
+        "p99": 2565,
+        "max": 2565
       },
       "totalMs": {
         "n": 60,
-        "p50": 1916,
-        "p95": 2934,
-        "p99": 3479,
-        "max": 3479
+        "p50": 1930,
+        "p95": 2822,
+        "p99": 3521,
+        "max": 3521
       },
       "retriedAndSucceeded": 0,
       "abuserAllowed": 8,
@@ -182,26 +182,26 @@
     "latencyMs": {
       "queueWait": {
         "count": 1134,
-        "avg": 1457,
-        "p50": 1663,
-        "p95": 3124,
-        "p99": 4884
+        "avg": 1500,
+        "p50": 1697,
+        "p95": 3363,
+        "p99": 4932
       },
       "timeToFirstToken": {
         "count": 1133,
         "avg": 251,
-        "p50": 253,
-        "p95": 295,
-        "p99": 299
+        "p50": 251,
+        "p95": 294,
+        "p99": 298
       },
       "request": {
         "count": 1128,
-        "avg": 2663,
-        "p50": 2865,
-        "p95": 4340,
-        "p99": 6143
+        "avg": 2704,
+        "p50": 2894,
+        "p95": 4566,
+        "p99": 6163
       }
     },
-    "serverRssMB": 75
+    "serverRssMB": 101
   }
 }

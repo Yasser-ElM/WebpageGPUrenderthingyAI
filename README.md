@@ -117,7 +117,7 @@ The site suggests one from the memory the browser reports, and people can choose
 
 ## Measured results
 From `npm run loadtest` (real coordinator code over real WebSockets; donors are simulated by timers, so this measures the coordinator, not GPUs; full method and caveats in `docs/loadtest-results.md`):
-- Coordinator adds **1 ms p50 / 3 ms p99** to a request (100 sequential requests).
+- Coordinator adds **1 ms p50 / 2 ms p99** to a request (100 sequential requests).
 - 500 requests from 100 concurrent users on 20 donors: **100% success**, 13.6 requests/s.
 - 30% of donors killed mid-run: **400/400 requests still succeeded** (6 transparently retried). The first version lost 5/400, which is how the mid-answer restart bug was found (see post-mortem).
 - Overload (120 simultaneous requests, 10 donors): **60 served, 60 rejected immediately** with `busy`, queue held at its cap of 50.
