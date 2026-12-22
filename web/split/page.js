@@ -7,6 +7,7 @@ import { ChatView } from "./chat.js";
 
 const GB = 2 ** 30, q = new URLSearchParams(location.search);
 const slow = { delay: Math.min(1000, +q.get("delay") || 0), mbps: Math.max(0, +q.get("mbps") || 0) }; // pretend to be a slower connection
+const math = ["float", "int"].includes(q.get("math")) ? q.get("math") : undefined; // skips the speed test at loading
 const problem = (e) => { $("problem").textContent = e ? e.message ?? e : ""; };
 const options = (el, chosen) => { for (const n of [0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24]) el.add(new Option(`${n} GB`, n, n === chosen, n === chosen)); };
 
@@ -27,7 +28,7 @@ function helperPage() {
   $("form").onsubmit = (ev) => { ev.preventDefault(); const text = $("text").value.trim(); if (!text || !link || link.closed) return; link.send({ ask: text }); $("text").value = ""; };
   const run = (ch) => {
     link = new Link(ch, slow); $("replying").hidden = true; $("leave").hidden = false; $("join").hidden = true; $("lend").disabled = true; $("hstate").textContent = "Connected. Waiting for the model to be loaded."; let words = 0, at = "";
-    help(link, gpu.device, { offer: +$("lend").value * GB, slow, smooth: () => $("hsmooth").checked, onChat(m) {
+    help(link, gpu.device, { offer: +$("lend").value * GB, slow, math, name: gpu.name, smooth: () => $("hsmooth").checked, onChat(m) {
       if (m.show === "full") problem("You already have questions waiting. Try again in a moment."); else if (m.show === "busy") $("stop").hidden = !m.on; else { if (m.show !== "q" && m.show !== "t" && m.show !== "end") $("chat").hidden = m.show !== "open"; view.apply(m); }
     }, onState(s) {
       if (s.to) at = `layers ${s.from + 1} to ${s.to} of ${s.layers}`;
@@ -58,7 +59,7 @@ function hostPage() {
   options($("offer"), 2);
   $("private").textContent = "Only you see this chat. Everyone else in the group has their own.";
   let loading = null, shares = [], room = null, count = 0; const waiting = new Set(), view = new ChatView($("thread"));
-  const group = new Group(gpu.device, { offer: +$("offer").value * GB, half: !q.has("full"), onAsk: (h, text) => { if (text.trim() && text.length <= 2000 && !$("chat").hidden) ask(h.person, text.trim()); }, onStop: (h) => h.person?.now?.abort(), onChange: (left) => {
+  const group = new Group(gpu.device, { offer: +$("offer").value * GB, math, half: !q.has("full"), onAsk: (h, text) => { if (text.trim() && text.length <= 2000 && !$("chat").hidden) ask(h.person, text.trim()); }, onStop: (h) => h.person?.now?.abort(), onChange: (left) => {
     if (left?.person) { left.person.gone = true; left.person.waiting = []; left.person.now?.abort(); group.forget(left.person.chat); }
     draw(); if (!left) { for (const go of [...waiting]) go(); if (group.ready && !loading) $("state").textContent = ready(); return; }
     $("state").textContent = `${left.name} left.`;
@@ -76,6 +77,17 @@ function hostPage() {
     $("fit").textContent = `The group offers ${have} GB. This model needs about ${m.gb} GB plus some working space on each computer.`;
     for (const id of ["load", "model", "offer"]) $(id).disabled = !!loading || people().some((p) => p.now);
   }
+
+  /** Everything needed to tell why it's slow, ready to copy. */
+  function details(spent, words, net) {
+    const all = [{ name: "This computer", gpu: gpu.name, about: group.stage?.about(), ...group.parts[0] }, ...group.line], ms = (x) => (x / words).toFixed(1);
+    $("info").textContent = [`Model: ${group.id}. Words timed: ${words}. Between computers: ${ms(net)} ms a word.`,
+      ...all.map((h, i) => `${h.name}: ${h.gpu || "graphics card not named"}\n  layers ${h.from + 1} to ${h.to}, ${spent[i] === undefined ? "not timed" : `${ms(spent[i])} ms a word`}, ${h.about}`),
+      `Smooth: ${group.smooth ? "on" : "off"}, ${group.stage?.jobSize || "all"} layers in one job. ${navigator.userAgent}`,
+      ...(/intel/i.test(gpu.vendor) && /Windows/.test(navigator.userAgent) ? ["Tip: this is the graphics chip built into the processor. If this computer also has a graphics card, open Windows Settings, System, Display, Graphics, add your browser, choose High performance, then restart the browser."] : [])].join("\n");
+    $("details").hidden = false;
+  }
+  $("copyinfo").onclick = () => copy($("info").textContent, $("copyinfo"));
 
   /** Loads, and when the model doesn't fit during an answer, waits for another computer to join. */
   function load() {
@@ -98,7 +110,7 @@ function hostPage() {
         else if (data.from) { const i = await invite(); open.set(data.from, i); bc.postMessage({ to: data.from, code: i.code }); }
       } catch (e) { problem(e); } };
     }
-    window.open(`/split?help=${room}${slow.delay ? `&delay=${slow.delay}` : ""}${slow.mbps ? `&mbps=${slow.mbps}` : ""}`);
+    window.open(`/split?help=${room}${slow.delay ? `&delay=${slow.delay}` : ""}${slow.mbps ? `&mbps=${slow.mbps}` : ""}${math ? `&math=${math}` : ""}`);
   };
   let pending = null;
   const closeInvite = () => { $("inviting").hidden = true; $("add").disabled = false; $("paste").value = ""; pending = null; };
@@ -122,10 +134,10 @@ function hostPage() {
     p.now = null; p.show({ show: "busy", on: false }); if (p.gone) group.forget(p.chat); draw();
   }
   async function answer(p, { n, text }, signal) {
-    let words = 0, total = 0, net = 0, t0 = 0;
+    let words = 0, total = 0, net = 0, t0 = 0; const spent = [];
     const onText = (t) => {
       p.show({ show: "t", n, text: t }); if (p !== me) return;
-      const s = p.chat.stats; if (!words++) t0 = performance.now(); else { total += s.total; net += Math.max(0, s.total - s.gpu); $("speed").textContent = `${((words - 1) * 1000 / (performance.now() - t0)).toFixed(1)} word pieces a second. Each one: ${((total - net) / (words - 1)).toFixed(0)} ms of maths, ${(net / (words - 1)).toFixed(0)} ms crossing between computers or waiting for a turn.`; }
+      const s = p.chat.stats; if (!words++) t0 = performance.now(); else { total += s.total; net += Math.max(0, s.total - s.gpu); $("speed").textContent = `${((words - 1) * 1000 / (performance.now() - t0)).toFixed(1)} word pieces a second. Each one: ${((total - net) / (words - 1)).toFixed(0)} ms of maths, ${(net / (words - 1)).toFixed(0)} ms crossing between computers or waiting for a turn.`; for (const [i, v] of s.spent.entries()) spent[i] = (spent[i] ?? 0) + v; details(spent, words - 1, net); }
     };
     if (loading) await loading; if (!group.ready) await load(); p.chat.say(text);
     for (;;) {

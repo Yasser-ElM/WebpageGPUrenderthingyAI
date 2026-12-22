@@ -21,7 +21,8 @@ async function context() {
   });
   c.on("page", (p) => p.on("pageerror", (e) => check(false, `page error: ${e.message}`))); return c;
 }
-async function host(c, query = "") { const p = await c.newPage(); await p.goto(`${SITE}/split?exact&model=smollm2-135m${query}`); await p.waitForSelector("#members tr"); return p; }
+// Exact ("float") maths, so a split model must give the very same text. Rounded ("int") maths is checked by `full`.
+async function host(c, query = "") { const p = await c.newPage(); await p.goto(`${SITE}/split?exact&model=smollm2-135m${/math=/.test(query) ? "" : "&math=float"}${query}`); await p.waitForSelector("#members tr"); return p; }
 async function helperTab(h) { const n = await h.locator("#members tr").count(); const [p] = await Promise.all([h.context().waitForEvent("page"), h.click("#tab")]); await h.waitForFunction((n) => document.querySelectorAll("#members tr").length > n, n); return p; }
 const load = async (h) => { await h.click("#load"); await h.waitForFunction(() => document.getElementById("state").textContent.startsWith("Ready.") || /./.test(document.getElementById("problem").textContent.replace(/^No graphics card.*/, "")), null, { timeout: 60000 }); check((await h.textContent("#state")).startsWith("Ready."), `loaded: ${(await h.locator("#members tr").allInnerTexts()).join(" | ").replaceAll("\t", " ")}`); };
 const ask = async (h) => { await h.fill("#text", QUESTION); await h.click("#send"); };
@@ -37,7 +38,12 @@ const runs = {
     const h = await host(c), a = await helperTab(h); await helperTab(h); await load(h); await h.waitForFunction(() => /straight/.test(document.getElementById("state").textContent)); await ask(h);
     await h.waitForFunction(() => (document.querySelectorAll(".msg")[1]?.textContent.length ?? 0) > 25); await a.evaluate(() => window.madeChannel.close()); same(await answer(h)); check(!/straight/.test(await h.textContent("#state")), "went through the Host instead");
   },
-  async full(c) { const h = await host(c, "&full"); await helperTab(h); await load(h); await ask(h); const t = await answer(h); check(t.length > 40, `full-size packets: ${t === results.alone ? "same answer" : `different answer: ${JSON.stringify(t)}`}`); },
+  async full(c) {
+    // Rounded maths can tip a close call between two words when packets are rounded too, so it's compared using full-size packets.
+    const a = await host(c, "&math=int"); await load(a); await ask(a); const whole = await answer(a);
+    const h = await host(c, "&full&math=int"); await helperTab(h); await load(h); await ask(h); const t = await answer(h); check(t.length > 40 && t === whole, `rounded maths, full-size packets, split in two: ${t === whole ? "same answer" : `different answers: ${JSON.stringify([whole, t])}`}`);
+    check(/int maths/.test(await h.textContent("#info")) && /Helper 1/.test(await h.textContent("#info")), "speed details list both computers");
+  },
   async leave(c) {
     // A tiny offer, so the Host can't take over the missing layers and has to wait for someone.
     const h = await host(c); await h.evaluate(() => { const s = document.getElementById("offer"); s.add(new Option("small", "0.08")); s.value = "0.08"; s.onchange(); });
@@ -59,7 +65,7 @@ const runs = {
   },
   async codes(c) {
     // Two separate browsers that share nothing: only the two codes connect them.
-    const h = await host(c), other = await context(); await h.click("#add"); await h.waitForSelector("#inviting:visible"); const p = await other.newPage(); await p.goto(await h.inputValue("#code")); await p.click("#join");
+    const h = await host(c), other = await context(); await h.click("#add"); await h.waitForSelector("#inviting:visible"); const p = await other.newPage(); await p.goto((await h.inputValue("#code")).replace("/split", "/split?math=float")); await p.click("#join");
     await p.waitForSelector("#replying:visible"); await h.fill("#paste", await p.inputValue("#reply")); await h.click("#connect"); await h.waitForFunction(() => document.querySelectorAll("#members tr").length === 2); await load(h); await ask(h); same(await answer(h)); await other.close();
   },
 };

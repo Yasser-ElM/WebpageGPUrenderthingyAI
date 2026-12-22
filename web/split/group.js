@@ -14,23 +14,26 @@ const MAX_CHATS = 4; // chats held in graphics memory at once
 const small = (x, half) => half && canHalve && x.every((v) => Math.abs(v) < 65000);
 const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error("took too long")), ms))]);
 
+/** What another computer says about itself, cut short: it's only shown on the page. */
+const note = (x) => (typeof x === "string" ? x.slice(0, 200) : "");
+
 /** Helper side: answers the Host's requests until the connection closes. */
-export function help(link, device, { offer, smooth = () => true, source = (id) => new HttpSource(modelUrl(id)), onState, onChat, slow } = {}) {
+export function help(link, device, { offer, name = "", math, smooth = () => true, source = (id) => new HttpSource(modelUrl(id)), onState, onChat, slow } = {}) {
   let stage = null, model = null, id = null, job = null, epoch = 0, chain = Promise.resolve(), offered = null, next = null, before = null;
-  link.send({ hello: 1, offer, half: canHalve });
+  link.send({ hello: 1, offer, name, half: canHalve });
   const load = async (m) => {
     if (!modelUrl(m.model)) throw new Error("This helper doesn't know that model");
     if (model === null || id !== m.model) { model = await openModel(source(m.model)); id = m.model; }
     const { from, to, chats } = m, L = model.cfg.layers;
     if (!(Number.isInteger(from) && Number.isInteger(to) && from >= 0 && from < to && to <= L && Number.isInteger(chats) && chats > 0 && chats <= MAX_CHATS)) throw new Error("Bad layers");
-    if (stage?.model === model && stage.from === from && stage.to === to && stage.chats === chats) return;
+    if (stage?.model === model && stage.from === from && stage.to === to && stage.chats === chats) return { about: stage.about() };
     // Never use more memory than this computer offered.
     const n = memoryNeeds(model.cfg, CONTEXT).working + layerBytes(model, CONTEXT, chats).slice(from, to).reduce((a, b) => a + b, 0);
     if (n > offer) throw new Error("That is more than this computer offered");
     stage?.destroy(); stage = null; onState?.({ loading: 0, from, to, layers: L });
-    const s = new Stage(device, model, { from, to, ctx: CONTEXT, smooth: smooth(), chats }); let shown = 0;
+    const s = new Stage(device, model, { from, to, ctx: CONTEXT, smooth: smooth(), chats, math }); let shown = 0;
     try { await s.load((a, b) => { const p = a / b; if (p - shown < 0.01 && p < 1) return; shown = p; onState?.({ loading: p, from, to, layers: L }); link.send({ re: m.id, progress: p }); }, job.signal); } catch (e) { s.destroy(); throw e; }
-    stage = s; onState?.({ ready: true, from, to, layers: L });
+    stage = s; onState?.({ ready: true, from, to, layers: L }); return { about: s.about() };
   };
   /** Runs a batch, then passes it straight to the next helper, or back to the Host if this is the last one. */
   const run = async (m) => {
@@ -38,7 +41,7 @@ export function help(link, device, { offer, smooth = () => true, source = (id) =
     const fail = (error, route = false) => link.send({ failed: m.job, error, route });
     try {
       if (!stage || !m.data) throw new Error("Not loaded yet");
-      stage.smooth = smooth(); const t = performance.now(), out = await stage.run(m.data, m.P, !m.left && m.give !== "all", m.chat), ms = (+m.ms || 0) + performance.now() - t;
+      stage.smooth = smooth(); const t = performance.now(), out = await stage.run(m.data, m.P, !m.left && m.give !== "all" ? "last" : "all", m.chat), ms = [...(Array.isArray(m.ms) ? m.ms : []), performance.now() - t];
       onState?.({ words: m.data.length / model.cfg.dim });
       if (!m.left) return link.send({ finished: m.job, ms }, m.give === "none" ? null : out, small(out, m.half));
       if (!next || next.closed) return fail("The next computer can't be reached directly", true);
@@ -46,7 +49,7 @@ export function help(link, device, { offer, smooth = () => true, source = (id) =
     } catch (e) { fail(e.message); }
   };
   const todo = {
-    async load(m) { job = new AbortController(); epoch = -1; await load(m); epoch = m.epoch; },
+    async load(m) { job = new AbortController(); epoch = -1; const r = await load(m); epoch = m.epoch; return r; },
     // Three steps that connect two helpers directly. The Host only carries their codes.
     async offer() { const old = next; next = null; old?.close(); offered?.cancel(); offered = await invite(); return { code: offered.code }; },
     async join(m) {
@@ -68,7 +71,7 @@ export function help(link, device, { offer, smooth = () => true, source = (id) =
 
 /** Host side. */
 export class Group {
-  constructor(device, { offer, source = (id) => new HttpSource(modelUrl(id)), half = true, onChange, onAsk, onStop } = {}) { Object.assign(this, { device, offer, source, half, onChange, onAsk, onStop, smooth: true, helpers: [], slots: [], queue: [], epoch: 0, turn: Promise.resolve(), ready: false, jobs: new Map(), jobCount: 0, direct: false }); }
+  constructor(device, { offer, math, source = (id) => new HttpSource(modelUrl(id)), half = true, onChange, onAsk, onStop } = {}) { Object.assign(this, { device, offer, math, source, half, onChange, onAsk, onStop, smooth: true, helpers: [], slots: [], queue: [], epoch: 0, turn: Promise.resolve(), ready: false, jobs: new Map(), jobCount: 0, direct: false }); }
 
   /** Adds a helper once it has said how much memory it offers. */
   add(link) {
@@ -82,7 +85,7 @@ export class Group {
         if (h.offer && typeof m.ask === "string") return this.onAsk?.(h, m.ask);
         if (h.offer && m.stop) return this.onStop?.(h);
         if (!m.hello || !(m.offer > 0 && m.offer <= 2 ** 40) || h.offer) return;
-        h.offer = m.offer; h.half = !!m.half; this.helpers.push(h); this.onChange?.(); yes(h);
+        h.offer = m.offer; h.gpu = note(m.name); h.half = !!m.half; this.helpers.push(h); this.onChange?.(); yes(h);
       };
       link.onclose = () => {
         no(new LeftError()); for (const j of this.jobs.values()) j.no(new LeftError()); this.jobs.clear(); const i = this.helpers.indexOf(h); if (i < 0) return;
@@ -106,12 +109,12 @@ export class Group {
     this.ready = false; const epoch = ++this.epoch, members = [...this.helpers], shares = parts.map(() => 0), tell = (i, p) => { shares[i] = p; onProgress?.(shares, parts); };
     const mine = () => this.alone(async () => {
       if (this.stage?.model === this.model && this.stage.from === parts[0].from && this.stage.to === parts[0].to && this.stage.chats === chats) return tell(0, 1);
-      this.stage?.destroy(); this.stage = null; const s = new Stage(this.device, this.model, { ...parts[0], ctx: CONTEXT, host: true, smooth: this.smooth, chats });
+      this.stage?.destroy(); this.stage = null; const s = new Stage(this.device, this.model, { ...parts[0], ctx: CONTEXT, host: true, smooth: this.smooth, chats, math: this.math });
       try { await s.load((a, b) => tell(0, a / b)); } catch (e) { s.destroy(); throw e; } this.stage = s; tell(0, 1);
     });
     const results = await Promise.allSettled([mine(), ...members.map(async (h, i) => {
       const { from, to } = parts[i + 1]; if (from === to) { Object.assign(h, { from, to }); return tell(i + 1, 1); }
-      Object.assign(h, { from, to }); await h.link.ask({ do: "load", model: id, from, to, chats, epoch }, null, false, (p) => tell(i + 1, p)); tell(i + 1, 1);
+      Object.assign(h, { from, to }); h.about = note((await h.link.ask({ do: "load", model: id, from, to, chats, epoch }, null, false, (p) => tell(i + 1, p))).about); tell(i + 1, 1);
     })]);
     const bad = results.find((r) => r.status === "rejected"); if (bad) throw bad.reason;
     if (epoch !== this.epoch || members.some((h) => h.link.closed)) throw new LeftError();
@@ -157,22 +160,26 @@ export class Group {
 
   /**
    * Walks words through every computer. Returns the scores for the next word if `last`.
+   * `spent` is the maths time of each computer in line, this one first.
    * Otherwise it doesn't wait: the next batch can start here while the helpers are still on this one.
    */
   async step(ids, P, last, slot, unfinished) {
-    const d = this.model.cfg.dim, line = this.line, n = line.length, chat = this.slots.indexOf(slot), epoch = this.epoch, t0 = performance.now(); let gpu = 0;
-    const here = (work) => this.alone(async () => { if (epoch !== this.epoch || !this.ready) throw new LeftError(); this.stage.smooth = this.smooth; const t = performance.now(), r = await work(); gpu += performance.now() - t; return r; });
-    let x = await here(() => this.stage.run(this.stage.embed(ids), P, last && !n, chat));
+    const d = this.model.cfg.dim, line = this.line, n = line.length, chat = this.slots.indexOf(slot), epoch = this.epoch, t0 = performance.now(), spent = [0, ...line.map(() => 0)];
+    const theirs = (m, i) => { [m.ms].flat().slice(0, n - i).forEach((v, k) => { if (v > 0 && v < 1e6) spent[i + 1 + k] = +v; }); };
+    const here = (work) => this.alone(async () => { if (epoch !== this.epoch || !this.ready) throw new LeftError(); this.stage.smooth = this.smooth; const t = performance.now(), r = await work(); spent[0] += performance.now() - t; return r; });
+    const done = (scores) => ({ scores, spent, total: performance.now() - t0, gpu: spent.reduce((a, b) => a + b, 0) });
+    if (!n) { const s = await here(() => this.stage.run(this.stage.embed(ids), P, last ? "scores" : "last", chat)); return last ? done(s) : null; }
+    let x = await here(() => this.stage.run(this.stage.embed(ids), P, "all", chat));
     const give = last ? "last" : "none"; // only the last word's numbers are needed at the end
-    if (n && this.direct) {
+    if (this.direct) {
       const r = this.job(line[0], line[n - 1], { P, left: n - 1, give, chat }, x); if (!last) { r.catch(() => {}); unfinished.push(r); return null; }
-      const m = await r; x = this.checked(m, line[n - 1], d); gpu += +m.ms || 0;
+      const m = await r; x = this.checked(m, line[n - 1], d); theirs(m, 0);
     } else for (let i = 0; i < n; i++) {
-      const h = line[i], end = i === n - 1, m = await this.job(h, h, { P, left: 0, give: end ? give : "all", chat }, x); gpu += +m.ms || 0;
+      const h = line[i], end = i === n - 1, m = await this.job(h, h, { P, left: 0, give: end ? give : "all", chat }, x); theirs(m, i);
       if (!end) x = this.checked(m, h, x.length); else if (last) x = this.checked(m, h, d);
     }
     if (!last) return null;
-    const scores = await here(() => this.stage.pick(x)); return { scores, total: performance.now() - t0, gpu };
+    return done(await here(() => this.stage.pick(x)));
   }
 }
 

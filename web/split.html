@@ -13,7 +13,8 @@
     <p id="fit" class="mute small"></p>
     <h2>Computers in the group</h2>
     <div class="scroll"><table id="members" class="wide"></table></div>
-    <div class="actions" style="margin-top:1rem"><button id="load" class="primary">Load the model</button><button id="add">Invite another computer</button><button id="tab">Open a helper tab here</button></div>
+    <div class="actions" style="margin-top:1rem"><button id="load" class="primary">Load the model</button><button id="add">Invite another computer</button><button id="tab">Open a test helper here</button></div>
+    <p class="mute small">The test helper is a second tab on this same computer, only for trying out splitting. It adds no power, so to run a model on one computer, offer more memory instead.</p>
     <p id="state" class="mute small" role="status"></p>
   </div>
   <div id="inviting" class="card" hidden>
@@ -42,6 +43,7 @@
   <div id="thread" aria-live="polite"></div>
   <form id="form" class="row"><input id="text" type="text" aria-label="Message" placeholder="Ask something" autocomplete="off" maxlength="2000"><button id="send" class="primary">Send</button><button id="stop" type="button" hidden>Stop</button></form>
   <p id="speed" class="mute small"></p>
+  <details id="details" class="small" hidden><summary>Speed details</summary><pre id="info" style="white-space:pre-wrap"></pre><button id="copyinfo">Copy</button></details>
 </section>
 <p class="mute small"><a id="swap" href="/split?help">Help with someone else's model instead</a></p>
 </main><script type="module" src="/split/page.js"></script></body></html>

@@ -1,21 +1,13 @@
 // Runs a group of layers of a language model on the graphics card. One Stage = one computer's share of the model.
 // The maths below is WGSL, the language WebGPU runs on the graphics card.
-import { WORDS, gpuBytes, gpuFormat, readRow, toFloats, toGpu } from "./quant.js";
+import { gpuBytes, gpuFormat, readRow, toFloats, toGpu, unzip } from "./quant.js";
 
 /** Most words handled in one go while reading a prompt. */
 export const BATCH = 32;
 
 // The screen and every other app share the graphics card, and it finishes one job before it looks at the next.
-// So hand it small jobs, and leave gaps, or the whole computer stutters.
-const JOB_MS = 12, REST = 0.25;
-/** Waits without setTimeout, which browsers slow to once a second in tabs that aren't showing. */
-const rest = (() => {
-  let w, n = 0; const waiting = new Map();
-  return (ms) => new Promise((r) => {
-    if (!w) { w = new Worker(URL.createObjectURL(new Blob(["onmessage=({data:[i,ms]})=>setTimeout(postMessage,ms,i)"]))); w.onmessage = ({ data }) => { waiting.get(data)(); waiting.delete(data); }; }
-    waiting.set(++n, r); w.postMessage([n, ms]);
-  });
-})();
+// So the work is cut into jobs of about this many milliseconds, or the whole computer stutters.
+const SMOOTH_MS = 10, FAST_MS = 50, QUEUE = 4;
 
 export async function openGpu() {
   if (!globalThis.navigator?.gpu) throw new Error(globalThis.isSecureContext === false ? "WebGPU needs https:// or localhost" : "This browser doesn't have WebGPU. Try the latest Chrome or Edge on a computer.");
@@ -25,37 +17,67 @@ export async function openGpu() {
   const device = await adapter.requestDevice({ requiredLimits: { maxBufferSize, maxStorageBufferBindingSize } });
   const { vendor, architecture, description } = adapter.info ?? {};
   // SwiftShader is Chrome's stand-in that does the graphics card's work on the processor.
-  return { device, name: [vendor, architecture, description].filter(Boolean).join(" "), software: !!adapter.info?.isFallbackAdapter || /swiftshader|llvmpipe/i.test(`${architecture} ${description}`) };
+  return { device, vendor, name: [vendor, architecture, description].filter(Boolean).join(" ") || "unknown graphics card", software: !!adapter.info?.isFallbackAdapter || /swiftshader|llvmpipe/i.test(`${architecture} ${description}`) };
 }
 
 const HEAD = `struct U { T: u32, P: u32 }  // T: words in this batch, P: words already in memory
 @group(0) @binding(0) var<uniform> u: U;
 `;
 
-/** output = weights x input, for every word in the batch. Weights stay compressed and are unpacked as they are read. */
-const matmul = (fmt, rows, cols, bias) => `${HEAD}
-@group(0) @binding(1) var<storage, read> W: array<u32>;
-@group(0) @binding(2) var<storage, read> x: array<vec4f>;
+/**
+ * output = weights x input, for every word in the batch. Weights stay compressed and are unpacked as they are read.
+ * There are two ways to do it, and which is faster depends on the graphics card, so Stage.tune times both:
+ *   float: exact input numbers.
+ *   int:   input rounded to 8 bits by `pack` first, then multiplied 4 at a time with whole numbers.
+ */
+const matmul = (math, fmt, rows, cols, bias) => {
+  const n = cols / 32, q4 = fmt === "q4", int = math === "int", xyzw = ["x", "y", "z", "w"], M = "0x0f0f0f0fu";
+  // The 32 weights of a block, as 8 groups of 4.
+  const four = (i) => q4 ? (i < 4 ? `(d.${xyzw[i]} & ${M})` : `((d.${xyzw[i - 4]} >> 4u) & ${M})`) : `${i < 4 ? "d" : "e"}.${xyzw[i % 4]}`;
+  const all = (f) => Array.from({ length: 8 }, (_, i) => f(i)).join(" + ");
+  return `${HEAD}
+@group(0) @binding(1) var<storage, read> W: array<vec4u>;
+@group(0) @binding(2) var<storage, read> x: array<${int ? "vec4u" : "vec4f"}>;
 @group(0) @binding(3) var<storage, read_write> y: array<f32>;
 ${bias ? "@group(0) @binding(4) var<storage, read> bias: array<f32>;" : ""}
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= ${rows}u) { return; }
-  var s = 0.0; var p = g.x * ${(cols / 32) * WORDS[fmt]}u; var xi = g.y * ${cols / 4}u;
-  for (var b = 0u; b < ${cols / 32}u; b++) {
-    var q = 0.0;
-${fmt === "q4" ? `    let m = unpack2x16float(W[p]); var all = vec4f();
-    for (var w = 0u; w < 4u; w++) {
-      let v = W[p + 1u + w]; let a = x[xi + w]; let c = x[xi + 4u + w];
-      q += dot(vec4f(unpack4xU8(v & 0x0f0f0f0fu)), a) + dot(vec4f(unpack4xU8((v >> 4u) & 0x0f0f0f0fu)), c);
-      all += a + c;
-    }
-    s += m.x * q + m.y * dot(all, vec4f(1.0));`
-  : `    for (var w = 0u; w < 8u; w++) { q += dot(vec4f(unpack4xI8(W[p + 1u + w])), x[xi + w]); }
-    s += bitcast<f32>(W[p]) * q;`}
-    p += ${WORDS[fmt]}u; xi += 8u;
+  var s = 0.0; var b = g.x * ${n}u; let end = b + ${n}u; var i = g.y * ${n * (int ? 3 : 8)}u;
+  for (; b < end; b++) {
+    let d = W[${q4 ? "b" : "2u * b"}]; ${q4 ? "" : "let e = W[2u * b + 1u];"} let c = W[${rows * n * (q4 ? 1 : 2)}u + (b >> 2u)][b & 3u];
+    ${q4 ? "let m = unpack2x16float(c);" : "let m = bitcast<f32>(c);"}
+${int ? `    let h = bitcast<vec4f>(x[i]); let x0 = x[i + 1u]; let x1 = x[i + 2u];
+    let q = f32(${all((j) => `dot4I8Packed(${four(j)}, x${j >> 2}.${xyzw[j % 4]})`)});
+    s += ${q4 ? "m.x * h.x * q + m.y * h.y" : "m * h.x * q"}; i += 3u;`
+  : `    ${Array.from({ length: 8 }, (_, j) => `let x${j} = x[i + ${j}u];`).join(" ")}
+    let q = ${all((j) => `dot(vec4f(${q4 ? "unpack4xU8" : "unpack4xI8"}(${four(j)})), x${j})`)};
+    s += ${q4 ? `m.x * q + m.y * dot(${all((j) => `x${j}`)}, vec4f(1.0))` : "m * q"}; i += 8u;`}
   }
   y[g.y * ${rows}u + g.x] = s${bias ? " + bias[g.x]" : ""};
 }`;
+};
+
+/** Rounds numbers to 8 bits, 32 at a time: [scale, sum of the rounded numbers], then the 32 numbers. */
+const pack = (cols) => `${HEAD}
+@group(0) @binding(1) var<storage, read> x: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> z: array<vec4u>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u) {
+  let b = g.x; if (b >= u.T * ${cols / 32}u) { return; }
+  var m = vec4f(); for (var i = 0u; i < 8u; i++) { m = max(m, abs(x[b * 8u + i])); }
+  let top = max(max(m.x, m.y), max(m.z, m.w)); let k = select(0.0, 127.0 / top, top > 0.0);
+  var o: array<u32, 8>; var sum = vec4i();
+  for (var i = 0u; i < 8u; i++) { let v = vec4i(round(x[b * 8u + i] * k)); sum += v; o[i] = pack4xI8(v); }
+  let scale = top / 127.0;
+  z[b * 3u] = vec4u(bitcast<u32>(scale), bitcast<u32>(scale * f32(sum.x + sum.y + sum.z + sum.w)), 0u, 0u);
+  z[b * 3u + 1u] = vec4u(o[0], o[1], o[2], o[3]); z[b * 3u + 2u] = vec4u(o[4], o[5], o[6], o[7]);
+}`;
+
+/** Adds these words to a chat's memory, as 16-bit numbers to halve the space. */
+const store = (n) => `${HEAD}
+@group(0) @binding(1) var<storage, read> x: array<vec2f>;
+@group(0) @binding(2) var<storage, read_write> m: array<u32>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u) { if (g.x < u.T * ${n / 2}u) { m[u.P * ${n / 2}u + g.x] = pack2x16float(x[g.x]); } }`;
+const HALVES = "fn full(a: vec2u) -> vec4f { return vec4f(unpack2x16float(a.x), unpack2x16float(a.y)); }";
 
 /** Rescales each group of n numbers to a standard size (RMS norm). */
 const norm = (n, eps, inPlace) => `${HEAD}
@@ -88,12 +110,13 @@ const rope = (heads, hd, paired) => `${HEAD}
 /** How relevant is each earlier word to this one? */
 const score = (c, ctx) => `${HEAD}
 @group(0) @binding(1) var<storage, read> q: array<vec4f>;
-@group(0) @binding(2) var<storage, read> k: array<vec4f>;
+@group(0) @binding(2) var<storage, read> k: array<vec2u>;
 @group(0) @binding(3) var<storage, read_write> s: array<f32>;
+${HALVES}
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (g.x > u.P + g.y) { return; }
   let a = (g.y * ${c.heads}u + g.z) * ${c.headDim / 4}u; let b = (g.x * ${c.kvHeads}u + g.z / ${c.heads / c.kvHeads}u) * ${c.headDim / 4}u;
-  var d = 0.0; for (var i = 0u; i < ${c.headDim / 4}u; i++) { d += dot(q[a + i], k[b + i]); }
+  var d = 0.0; for (var i = 0u; i < ${c.headDim / 4}u; i++) { d += dot(q[a + i], full(k[b + i])); }
   s[(g.y * ${c.heads}u + g.z) * ${ctx}u + g.x] = d * ${1 / Math.sqrt(c.headDim)};
 }`;
 
@@ -116,11 +139,12 @@ var<workgroup> part: array<f32, 64>;
 /** Mixes in information from the earlier words, using those shares. */
 const gather = (c, ctx) => `${HEAD}
 @group(0) @binding(1) var<storage, read> s: array<f32>;
-@group(0) @binding(2) var<storage, read> v: array<vec4f>;
+@group(0) @binding(2) var<storage, read> v: array<vec2u>;
 @group(0) @binding(3) var<storage, read_write> y: array<vec4f>;
+${HALVES}
 @compute @workgroup_size(${c.headDim / 4}) fn main(@builtin(local_invocation_index) l: u32, @builtin(workgroup_id) id: vec3u) {
   let row = id.x * ${c.heads}u + id.y; let kv = id.y / ${c.heads / c.kvHeads}u; var o = vec4f();
-  for (var i = 0u; i <= u.P + id.x; i++) { o += s[row * ${ctx}u + i] * v[(i * ${c.kvHeads}u + kv) * ${c.headDim / 4}u + l]; }
+  for (var i = 0u; i <= u.P + id.x; i++) { o += s[row * ${ctx}u + i] * full(v[(i * ${c.kvHeads}u + kv) * ${c.headDim / 4}u + l]); }
   y[row * ${c.headDim / 4}u + l] = o;
 }`;
 
@@ -129,10 +153,11 @@ const elementwise = (n, line) => `${HEAD}
 @group(0) @binding(2) var<storage, read_write> a: array<vec4f>;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u) { let i = g.x; if (i < u.T * ${n / 4}u) { ${line} } }`;
 
+const widest = (c) => Math.max(c.dim, c.ffn, c.heads * c.headDim);
 /** Graphics memory needed besides the weights: working space, and each layer's memory of one chat. */
 export function memoryNeeds(c, ctx) {
-  const perWord = 2 * c.dim + 2 * c.heads * c.headDim + 2 * c.kvHeads * c.headDim + 2 * c.ffn + c.heads * ctx;
-  return { working: perWord * BATCH * 4 + ctx * c.headDim * 4, chatPerLayer: 2 * ctx * c.kvHeads * c.headDim * 4 };
+  const perWord = 2 * c.dim + 2 * c.heads * c.headDim + 2 * c.kvHeads * c.headDim + 2 * c.ffn + c.heads * ctx + (widest(c) * 3) / 8;
+  return { working: perWord * BATCH * 4 + ctx * c.headDim * 4, chatPerLayer: 2 * ctx * c.kvHeads * c.headDim * 2 };
 }
 /** Everything a layer needs, by layer. */
 export function layerBytes(model, ctx, chats = 1) {
@@ -143,15 +168,15 @@ export function layerBytes(model, ctx, chats = 1) {
 export const headBytes = (model) => gpuBytes(model.tensors.get("output.weight") ?? model.tensors.get("token_embd.weight"));
 
 export class Stage {
-  /** Holds layers from (included) to to (not included), and remembers `chats` separate chats. The Host's stage also has the word list and the word picker. */
-  constructor(device, model, { from, to, ctx, host = false, smooth = true, chats = 1 }) {
-    Object.assign(this, { device, model, from, to, ctx, host, smooth, chats, job: 4, longest: 0, layers: [], buffers: [], pipelines: new Map() });
+  /** Holds layers from (included) to to (not included), and remembers `chats` separate chats. math: "float" or "int" skips the speed test. The Host's stage also has the word list and the word picker. */
+  constructor(device, model, { from, to, ctx, host = false, smooth = true, chats = 1, math = null }) {
+    Object.assign(this, { device, model, from, to, ctx, host, smooth, chats, math, speeds: null, cost: [0, 0], jobSize: 0, layers: [], buffers: [], pipelines: new Map() });
     const S = GPUBufferUsage.STORAGE, IN = GPUBufferUsage.COPY_DST, OUT = GPUBufferUsage.COPY_SRC, c = model.cfg;
     const b = (n, usage = S) => this.buffer(n * 4, usage);
     this.u = this.buffer(16, GPUBufferUsage.UNIFORM | IN);
     this.x = b(BATCH * c.dim, S | IN | OUT); this.h = b(BATCH * c.dim);
-    this.q = b(BATCH * c.heads * c.headDim); this.k = b(BATCH * c.kvHeads * c.headDim, S | OUT); this.v = b(BATCH * c.kvHeads * c.headDim, S | OUT);
-    this.s = b(BATCH * c.heads * ctx); this.a = b(BATCH * c.heads * c.headDim); this.f = b(BATCH * c.ffn); this.g = b(BATCH * c.ffn);
+    this.q = b(BATCH * c.heads * c.headDim); this.k = b(BATCH * c.kvHeads * c.headDim); this.v = b(BATCH * c.kvHeads * c.headDim);
+    this.s = b(BATCH * c.heads * ctx); this.a = b(BATCH * c.heads * c.headDim); this.f = b(BATCH * c.ffn); this.g = b(BATCH * c.ffn); this.z = b((BATCH * widest(c) * 3) / 8);
     this.read = this.buffer(Math.max(BATCH * c.dim, host ? c.vocab : 0) * 4, GPUBufferUsage.MAP_READ | IN);
     const table = new Float32Array(ctx * c.headDim), half = c.headDim / 2;
     for (let p = 0; p < ctx; p++) for (let i = 0; i < half; i++) { const r = p * c.ropeBase ** (-i / half); table[(p * half + i) * 2] = Math.cos(r); table[(p * half + i) * 2 + 1] = Math.sin(r); }
@@ -190,11 +215,15 @@ export class Stage {
         const data = toGpu(t, raw), e = got[t.name] = { fmt: gpuFormat(t.type), rows: t.rows, cols: t.cols };
         if (t.name === "token_embd.weight") this.words = { ...e, data };
         if (t.name === "token_embd.weight" && !c.tied) continue;
+        const flat = unzip(e.fmt, data); e.bytes = data.byteLength;
         e.buf = this.buffer(data.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-        for (let i = 0, step = 4 << 20; i < data.length; i += step) { // 16 MB at a time
-          this.device.queue.writeBuffer(e.buf, i * 4, data, i, Math.min(step, data.length - i)); await this.device.queue.onSubmittedWorkDone();
+        for (let i = 0, step = 4 << 20; i < flat.length; i += step) { // 16 MB at a time
+          this.device.queue.writeBuffer(e.buf, i * 4, flat, i, Math.min(step, flat.length - i)); await this.device.queue.onSubmittedWorkDone();
         }
       }
+      if (this.math !== "int" && this.math !== "float") await this.tune(got[`blk.${this.from}.ffn_down.weight`] ?? got["output.weight"] ?? got["token_embd.weight"]);
+      const heavy = wanted.filter((t) => t.rows > 1 && t.name.startsWith("blk.")).reduce((n, t) => n + gpuBytes(t), 0) / Math.max(1, this.to - this.from);
+      if (this.speeds) this.cost = [0, 1].map(() => (heavy / 1e6 / this.speeds[this.math]) * 1.2 || 0); // a first guess, so even the first job is the right size
       for (let i = this.from; i < this.to; i++) this.layers.push(this.layer((n) => got[`blk.${i}.${n}`]));
       if (this.host) this.buildHead(got);
     } finally {
@@ -205,39 +234,60 @@ export class Stage {
     return this;
   }
 
-  mul(w, x, y, bias, rows = (T) => T) { return this.op(matmul(w.fmt, w.rows, w.cols, !!bias), bias ? [w.buf, x, y, bias.buf] : [w.buf, x, y], (T) => [Math.ceil(w.rows / 64), rows(T)]); }
+  /** One line for the speed details on the page. */
+  about() {
+    const s = this.speeds, f = (x) => x.toFixed(x < 10 ? 1 : 0);
+    return `${this.math} maths${s ? ` (reads weights at ${f(s[this.math])} GB/s, the other way ${f(s[this.math === "int" ? "float" : "int"])} GB/s)` : ""}, ${(this.buffers.reduce((n, b) => n + b.size, 0) / 2 ** 30).toFixed(2)} GB in use, ${this.chats} chat memor${this.chats === 1 ? "y" : "ies"}`;
+  }
+
+  /** Times both ways of multiplying on this graphics card, with real weights, and keeps the faster one. */
+  async tune(w) {
+    const { queue } = this.device; this.speeds = {}; queue.writeBuffer(this.u, 0, new Uint32Array([1, 0]));
+    const time = async (ops, n) => { const e = this.device.createCommandEncoder(); for (let i = 0; i < n; i++) dispatch(e, ops, 1, 0); const t = performance.now(); queue.submit([e.finish()]); await queue.onSubmittedWorkDone(); return performance.now() - t; };
+    for (const math of ["float", "int"]) {
+      const ops = [...this.pack(this.h, w.cols, math), this.mul(w, this.h, this.g, null, () => 1, math)]; await time(ops, 1); // the first run also builds the program
+      let n = 1, ms; while ((ms = await time(ops, n)) < 25 && n < 4096) n *= 2;
+      ms = Math.min(ms, await time(ops, n)); this.speeds[math] = (w.bytes * n) / 1e6 / Math.max(ms, 0.01); // GB of weights a second
+    }
+    this.math = this.speeds.int > this.speeds.float ? "int" : "float";
+  }
+
+  /** Rounds an input to 8 bits when whole-number maths is in use. */
+  pack(x, cols, math = this.math, rows) { return math === "int" ? [this.op(pack(cols), [x, this.z], rows ?? ((T) => [Math.ceil((T * cols) / 2048)]))] : []; }
+  mul(w, x, y, bias, rows = (T) => T, math = this.math) { const from = math === "int" ? this.z : x; return this.op(matmul(math, w.fmt, w.rows, w.cols, !!bias), bias ? [w.buf, from, y, bias.buf] : [w.buf, from, y], (T) => [Math.ceil(w.rows / 64), rows(T)]); }
 
   layer(t) {
-    const c = this.model.cfg, { heads: H, kvHeads: K, headDim: D } = c, S = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    const memory = Array.from({ length: this.chats }, () => ({ k: this.buffer(this.ctx * K * D * 4, S), v: this.buffer(this.ctx * K * D * 4, S) })), eps = c.eps.toExponential();
+    const c = this.model.cfg, { heads: H, kvHeads: K, headDim: D } = c;
+    const memory = Array.from({ length: this.chats }, () => ({ k: this.buffer(this.ctx * K * D * 2, GPUBufferUsage.STORAGE), v: this.buffer(this.ctx * K * D * 2, GPUBufferUsage.STORAGE) })), eps = c.eps.toExponential();
     const each = (n) => (T) => [Math.ceil((T * n) / 256)], add = "a[i] += b[i];";
     const make = [
       this.op(norm(c.dim, eps), [t("attn_norm.weight").buf, this.h, this.x], (T) => [T]),
-      this.mul(t("attn_q.weight"), this.h, this.q, t("attn_q.bias")), this.mul(t("attn_k.weight"), this.h, this.k, t("attn_k.bias")), this.mul(t("attn_v.weight"), this.h, this.v, t("attn_v.bias")),
+      ...this.pack(this.h, c.dim), this.mul(t("attn_q.weight"), this.h, this.q, t("attn_q.bias")), this.mul(t("attn_k.weight"), this.h, this.k, t("attn_k.bias")), this.mul(t("attn_v.weight"), this.h, this.v, t("attn_v.bias")),
       ...(c.qkNorm ? [this.op(norm(D, eps, true), [t("attn_q_norm.weight").buf, this.q], (T) => [T * H]), this.op(norm(D, eps, true), [t("attn_k_norm.weight").buf, this.k], (T) => [T * K])] : []),
       this.op(rope(H, D, c.pairedRope), [this.table, this.q], (T) => [Math.ceil((T * H * D) / 128)]), this.op(rope(K, D, c.pairedRope), [this.table, this.k], (T) => [Math.ceil((T * K * D) / 128)]),
     ];
-    // Each chat has its own memory, so these two steps can only ever look at one chat's words.
+    // Each chat has its own memory, so these steps can only ever look at one chat's words.
     const look = memory.map((m) => [
+      this.op(store(K * D), [this.k, m.k], (T) => [Math.ceil((T * K * D) / 128)]), this.op(store(K * D), [this.v, m.v], (T) => [Math.ceil((T * K * D) / 128)]),
       this.op(score(c, this.ctx), [this.q, m.k, this.s], (T, P) => [Math.ceil((P + T) / 64), T, H]),
       this.op(softmax(c, this.ctx), [this.s], (T) => [T, H]),
       this.op(gather(c, this.ctx), [this.s, m.v, this.a], (T) => [T, H]),
     ]);
     const rest = [
-      this.mul(t("attn_output.weight"), this.a, this.h), this.op(elementwise(c.dim, add), [this.h, this.x], each(c.dim)),
+      ...this.pack(this.a, H * D), this.mul(t("attn_output.weight"), this.a, this.h), this.op(elementwise(c.dim, add), [this.h, this.x], each(c.dim)),
       this.op(norm(c.dim, eps), [t("ffn_norm.weight").buf, this.h, this.x], (T) => [T]),
-      this.mul(t("ffn_gate.weight"), this.h, this.g), this.mul(t("ffn_up.weight"), this.h, this.f),
+      ...this.pack(this.h, c.dim), this.mul(t("ffn_gate.weight"), this.h, this.g), this.mul(t("ffn_up.weight"), this.h, this.f),
       this.op(elementwise(c.ffn, "let g = b[i]; a[i] *= g / (1.0 + exp(-g));"), [this.g, this.f], each(c.ffn)),
-      this.mul(t("ffn_down.weight"), this.f, this.h), this.op(elementwise(c.dim, add), [this.h, this.x], each(c.dim)),
+      ...this.pack(this.f, c.ffn), this.mul(t("ffn_down.weight"), this.f, this.h), this.op(elementwise(c.dim, add), [this.h, this.x], each(c.dim)),
     ];
-    return { make, use: look.map((l) => [...l, ...rest]), memory };
+    return look.map((l) => [...make, ...l, ...rest]); // one list of steps per chat
   }
 
   buildHead(got) {
     const c = this.model.cfg, S = GPUBufferUsage.STORAGE, out = got["output.weight"] ?? got["token_embd.weight"];
     this.last = this.buffer(c.dim * 4, S | GPUBufferUsage.COPY_DST); const n = this.buffer(c.dim * 4, S);
     this.logits = this.buffer(c.vocab * 4, S | GPUBufferUsage.COPY_SRC);
-    this.head = [this.op(norm(c.dim, c.eps.toExponential()), [got["output_norm.weight"].buf, n, this.last], () => [1]), this.mul(out, n, this.logits, null, () => 1)];
+    this.head = [this.op(norm(c.dim, c.eps.toExponential()), [got["output_norm.weight"].buf, n, this.last], () => [1]), ...this.pack(n, c.dim, this.math, () => [Math.ceil(c.dim / 2048)]), this.mul(out, n, this.logits, null, () => 1)];
   }
 
   /** Looks up the starting numbers for each word. */
@@ -246,46 +296,53 @@ export class Stage {
     ids.forEach((id, i) => readRow(w.fmt, w.data, d, id, out, i * d)); return out;
   }
 
-  /** Runs these layers over a batch of words. P = how many words came before in this chat. Returns the numbers for all words, or just the last. */
-  async run(x, P, lastOnly = false, chat = 0) {
-    const { model: { cfg: c }, device } = this, T = x.length / c.dim, kv = c.kvHeads * c.headDim * 4;
+  /**
+   * Runs these layers over a batch of words. P = how many words came before in this chat.
+   * Returns the numbers for all words, or for want = "last" just the last word's, or for "scores" the next word's scores.
+   */
+  async run(x, P, want = "all", chat = 0) {
+    const { model: { cfg: c }, device: { queue } } = this, d = c.dim, T = x.length / d;
     if (!Number.isInteger(T) || T < 1 || T > BATCH || !Number.isInteger(P) || P < 0 || P + T > this.ctx || !(Number.isInteger(chat) && chat >= 0 && chat < this.chats)) throw new Error("Bad batch");
-    if (!this.layers.length) return lastOnly ? x.slice(-c.dim) : x;
-    const out = lastOnly ? null : new Float32Array(x.length);
-    for (let t = 0; ;) {
-      const n = this.smooth ? Math.min(T - t, Math.max(1, Math.floor(this.job))) : T - t, end = t + n === T;
-      device.queue.writeBuffer(this.u, 0, new Uint32Array([n, P + t])); device.queue.writeBuffer(this.x, 0, x, t * c.dim, n * c.dim);
+    if (!this.layers.length) return want === "all" ? x : want === "last" ? x.slice(-d) : this.pick(x.slice(-d));
+    const many = +(T > 1), limit = this.smooth ? SMOOTH_MS : FAST_MS, size = this.cost[many] ? limit / this.cost[many] : many ? 2 * BATCH : 4, jobs = [];
+    for (let t = 0, n; t < T; t += n) {
+      n = Math.min(T - t, Math.max(2, Math.floor(size))); const step = Math.max(1, Math.floor(size / n));
+      queue.writeBuffer(this.u, 0, new Uint32Array([n, P + t])); queue.writeBuffer(this.x, 0, x, t * d, n * d);
       for (let i = 0; i < this.layers.length;) {
-        const e = device.createCommandEncoder(), stop = Math.min(this.layers.length, i + (this.smooth ? Math.max(1, Math.floor(this.job / n)) : 4)), size = (stop - i) * n;
-        for (; i < stop; i++) {
-          const l = this.layers[i], own = l.memory[chat]; dispatch(e, l.make, n, P + t);
-          e.copyBufferToBuffer(this.k, 0, own.k, (P + t) * kv, n * kv); e.copyBufferToBuffer(this.v, 0, own.v, (P + t) * kv, n * kv);
-          dispatch(e, l.use[chat], n, P + t);
+        const e = this.device.createCommandEncoder(), stop = Math.min(this.layers.length, i + step), job = { units: (stop - i) * n };
+        dispatch(e, this.layers.slice(i, stop).flatMap((l) => l[chat]), n, P + t); i = stop;
+        if (i === this.layers.length) {
+          if (want === "all") e.copyBufferToBuffer(this.x, 0, this.read, t * d * 4, n * d * 4);
+          else if (t + n === T) { if (want === "last") e.copyBufferToBuffer(this.x, (n - 1) * d * 4, this.read, 0, d * 4); else { e.copyBufferToBuffer(this.x, (n - 1) * d * 4, this.last, 0, d * 4); this.score(e); } }
         }
-        device.queue.submit([e.finish()]); if (this.smooth) await this.breathe(size);
+        // A few jobs wait in line, so the card never sits idle while the browser hears back. Other apps can get in between any two.
+        await jobs.at(-QUEUE)?.done; job.sent = performance.now(); queue.submit([e.finish()]);
+        job.done = queue.onSubmittedWorkDone().then(() => { job.end = performance.now(); }); jobs.push(job);
       }
-      if (!lastOnly) out.set(await this.fetch(device.createCommandEncoder(), this.x, 0, n * c.dim), t * c.dim);
-      else if (end) return this.fetch(device.createCommandEncoder(), this.x, (n - 1) * c.dim, c.dim);
-      if (end) return out; t += n;
     }
+    const out = await this.fetch(want === "all" ? x.length : want === "last" ? d : c.vocab);
+    await jobs.at(-1).done; this.learn(many, jobs, limit); return out;
   }
 
-  /** Waits for a job to finish, learns how big jobs can be on this card (in layers x words), then leaves a gap. */
-  async breathe(size) {
-    const t = performance.now(); await this.device.queue.onSubmittedWorkDone(); const ms = performance.now() - t; this.longest = Math.max(this.longest, ms);
-    if (ms > JOB_MS * 1.4) this.job = Math.max(1, Math.min(this.job, size) * Math.max(0.3, JOB_MS / ms)); else if (ms < JOB_MS * 0.7 && size >= Math.floor(this.job) * 0.6) this.job = Math.min(this.layers.length * BATCH, this.job * 1.5);
-    if (ms * REST > 1) await rest(Math.min(ms * REST, 50));
+  /** Works out what one layer costs for one word, to size the next jobs. */
+  learn(many, jobs, limit) {
+    const old = this.cost[many], first = jobs[0], end = jobs.at(-1).end, units = jobs.reduce((n, j) => n + j.units, 0); let ms;
+    // Jobs run back to back, so the time from one finishing to another finishing is pure work.
+    if (jobs.length > 2) ms = (end - first.end) / (units - first.units);
+    // With one or two, the time also holds the delay before the browser hears back. Trust it only if it's shorter than expected or far too long.
+    else { ms = (end - first.sent) / units; if (old && ms > old && ms * Math.max(...jobs.map((j) => j.units)) < limit * 3) ms = old; }
+    this.cost[many] = Math.max(old ? (old + ms) / 2 : ms, old / 2, 1e-4); if (!many) this.jobSize = first.units;
   }
 
   /** Scores every word in the vocabulary as the next word. */
   async pick(last) {
     this.device.queue.writeBuffer(this.last, 0, last);
-    const e = this.device.createCommandEncoder(); dispatch(e, this.head, 1, 0);
-    return this.fetch(e, this.logits, 0, this.model.cfg.vocab);
+    const e = this.device.createCommandEncoder(); this.score(e); this.device.queue.submit([e.finish()]);
+    return this.fetch(this.model.cfg.vocab);
   }
+  score(e) { dispatch(e, this.head, 1, 0); e.copyBufferToBuffer(this.logits, 0, this.read, 0, this.model.cfg.vocab * 4); }
 
-  async fetch(e, from, at, n) {
-    e.copyBufferToBuffer(from, at * 4, this.read, 0, n * 4); this.device.queue.submit([e.finish()]);
+  async fetch(n) {
     await this.read.mapAsync(GPUMapMode.READ, 0, n * 4);
     const out = new Float32Array(this.read.getMappedRange(0, n * 4).slice(0)); this.read.unmap(); return out;
   }
