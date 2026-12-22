@@ -1,0 +1,54 @@
+// Checks the split-model engine in real browser tabs with a real model.
+//   node scripts/split-check.mjs SmolLM2-135M-Instruct.Q4_1.gguf [alone two slow leave half codes] [--gpu]
+// Needs Playwright with Chromium, and `npm run dev` running (or SITE=...). The model file is served from disk
+// in place of Hugging Face. Without --gpu, Chromium may do the graphics maths on the processor.
+import fs from "node:fs";
+import { createRequire } from "node:module";
+const { chromium } = createRequire(import.meta.url)("playwright");
+const [file, ...rest] = process.argv.slice(2), gpu = rest.includes("--gpu"), only = rest.filter((a) => !a.startsWith("--"));
+const SITE = process.env.SITE ?? "http://localhost:8080", QUESTION = "Explain in two sentences why the sky is blue.";
+const size = fs.statSync(file).size, fd = fs.openSync(file), sent = new Map();
+const browser = await chromium.launch(gpu ? { headless: false, channel: "chrome" } : { args: ["--enable-unsafe-webgpu"] });
+const results = {}; let failed = false;
+const check = (ok, what) => { console.log(`  ${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed = true; };
+
+async function context() {
+  const c = await browser.newContext(); await c.addInitScript(() => { try { localStorage.setItem("gpushare.welcomed", "1"); } catch { /* about:blank */ } });
+  await c.route("https://huggingface.co/**", (r) => {
+    const [, a, b] = /bytes=(\d+)-(\d+)/.exec(r.request().headers().range).map(Number), n = Math.min(b, size - 1) - a + 1, body = Buffer.alloc(n);
+    fs.readSync(fd, body, 0, n, a); const p = r.request().frame().page(); sent.set(p, (sent.get(p) ?? 0) + n);
+    return r.fulfill({ status: 206, body, headers: { "access-control-allow-origin": "*" } });
+  });
+  c.on("page", (p) => p.on("pageerror", (e) => check(false, `page error: ${e.message}`))); return c;
+}
+async function host(c, query = "") { const p = await c.newPage(); await p.goto(`${SITE}/split?exact&model=smollm2-135m${query}`); await p.waitForSelector("#members tr"); return p; }
+async function helperTab(h) { const n = await h.locator("#members tr").count(); const [p] = await Promise.all([h.context().waitForEvent("page"), h.click("#tab")]); await h.waitForFunction((n) => document.querySelectorAll("#members tr").length > n, n); return p; }
+const load = async (h) => { await h.click("#load"); await h.waitForFunction(() => document.getElementById("state").textContent === "Ready." || /./.test(document.getElementById("problem").textContent.replace(/^No graphics card.*/, "")), null, { timeout: 60000 }); check(await h.textContent("#state") === "Ready.", `loaded: ${(await h.locator("#members tr").allInnerTexts()).join(" | ").replaceAll("\t", " ")}`); };
+const ask = async (h) => { await h.fill("#text", QUESTION); await h.click("#send"); };
+const answer = async (h) => { await h.waitForSelector("#send:visible", { timeout: 90000 }); const t = await h.locator(".msg").last().textContent(); console.log(`       ${await h.textContent("#speed")}`); return t; };
+const same = (t) => check(!!t && t === results.alone, `same answer as the model in one piece${t === results.alone ? "" : `: ${JSON.stringify(t)}`}`);
+
+const runs = {
+  async alone(c) { const h = await host(c); await load(h); await ask(h); results.alone = await answer(h); check(results.alone.length > 40, JSON.stringify(results.alone)); },
+  async two(c) { const h = await host(c), p = await helperTab(h); await load(h); const mb = (p) => (sent.get(p) / 1e6).toFixed(0); check(sent.get(p) < size * 0.55, `the helper downloaded ${mb(p)} MB and the Host ${mb(h)} MB of a ${(size / 1e6).toFixed(0)} MB model`); await ask(h); same(await answer(h)); },
+  async slow(c) { const h = await host(c, "&delay=20&mbps=20"); await helperTab(h); await helperTab(h); await load(h); await ask(h); same(await answer(h)); },
+  async half(c) { const h = await host(c, "&half"); await helperTab(h); await load(h); await ask(h); const t = await answer(h); check(t.length > 40, `half-size packets: ${t === results.alone ? "same answer" : `different answer: ${JSON.stringify(t)}`}`); },
+  async leave(c) {
+    // A tiny offer, so the Host can't take over the missing layers and has to wait for someone.
+    const h = await host(c); await h.evaluate(() => { const s = document.getElementById("offer"); s.add(new Option("small", "0.08")); s.value = "0.08"; s.onchange(); });
+    const p = await helperTab(h); await load(h); await ask(h); await h.waitForFunction(() => (document.querySelectorAll(".msg")[1]?.textContent.length ?? 0) > 25); await p.close();
+    await h.waitForFunction(() => /^Paused/.test(document.getElementById("state").textContent)); const kept = await h.locator(".msg").last().textContent();
+    check(results.alone.startsWith(kept), `paused with the answer so far kept: ${JSON.stringify(kept)}`); await helperTab(h); same(await answer(h));
+    // With room to spare, the Host takes the layers over by itself.
+    const g = await host(c), r = await helperTab(g); await load(g); await ask(g); await g.waitForFunction(() => (document.querySelectorAll(".msg")[1]?.textContent.length ?? 0) > 25); await r.close(); same(await answer(g));
+  },
+  async codes(c) {
+    // Two separate browsers that share nothing: only the two codes connect them.
+    const h = await host(c), other = await context(); await h.click("#add"); await h.waitForSelector("#inviting:visible"); const p = await other.newPage(); await p.goto(await h.inputValue("#code")); await p.click("#join");
+    await p.waitForSelector("#replying:visible"); await h.fill("#paste", await p.inputValue("#reply")); await h.click("#connect"); await h.waitForFunction(() => document.querySelectorAll("#members tr").length === 2); await load(h); await ask(h); same(await answer(h)); await other.close();
+  },
+};
+for (const name of Object.keys(runs)) if (name === "alone" || !only.length || only.includes(name)) {
+  console.log(name); const c = await context(); try { await runs[name](c); } catch (e) { check(false, String(e).slice(0, 300)); if (process.env.SHOT) await c.pages()[0]?.screenshot({ path: process.env.SHOT }); } await c.close();
+}
+await browser.close(); console.log(failed ? "FAILED" : "All good"); process.exit(failed ? 1 : 0);
