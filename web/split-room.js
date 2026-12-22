@@ -29,7 +29,7 @@ export function createSplitSharer({ room, model, code, onState }) {
     const at = part.to ? `layers ${part.from + 1} to ${part.to} of ${part.layers}` : "";
     if (part.loading !== undefined) return set("loading", `Loading ${at}: ${Math.round(part.loading * 100)}%`, part.loading);
     if (part.ready) return set("on", `Your computer runs ${at}. Keep this tab open: if it closes, answers pause.`);
-    set("on", r.link && !r.link.closed ? "Connected as a spare. It gets layers if the group needs them." : "Connecting to the other computers...");
+    set("on", r.link && !r.link.closed ? "Connected. Working out which part this computer gets..." : "Connecting to the other computers...");
   }
   const gb = (n) => `${Math.max(0.1, n).toFixed(1)} GB`;
 

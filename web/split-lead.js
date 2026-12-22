@@ -4,7 +4,7 @@ import { CONTEXT, Chat, Group, lively } from "./split/group.js";
 import { Link, LeftError, invite } from "./split/link.js";
 
 export const GB = 2 ** 30;
-const REPORT_EVERY = 1000, GONE_MS = 15_000, STEADY_MS = 5 * 60_000;
+const REPORT_EVERY = 1000, GONE_MS = 15_000, STEADY_MS = 5 * 60_000, JOIN_MS = 3000, DOWNLOAD_MS = 30 * 60_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const within = (p, ms, what = "It took too long") => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(what)), ms); })]).finally(() => clearTimeout(t)); };
 
@@ -28,7 +28,7 @@ export class RoomChat extends Chat {
 export class Lead {
   /** send(message) reaches the matchmaker. onState() runs when something people can see changes. onFail(text) means this computer can't lead. */
   constructor({ device, offerGB, speed, modelId, smooth, send, onState, onFail, slow }) {
-    Object.assign(this, { modelId, smooth, send, onState, onFail, slow, me: null, here: new Set(), peers: new Map(), chats: new Map(), jobs: new Map(), waiting: new Set(), phase: "waiting", missing: null, hostShort: false, progress: 0, served: 0, count: 0, stopped: false });
+    Object.assign(this, { modelId, smooth, send, onState, onFail, slow, me: null, here: new Set(), peers: new Map(), chats: new Map(), jobs: new Map(), waiting: new Set(), phase: "waiting", missing: null, hostShort: false, progress: 0, served: 0, count: 0, stopped: false, quit: new AbortController() });
     this.group = new Group(device, { offer: offerGB * GB, speed, onChange: (left) => { if (left) this.left(left); this.report(); } });
   }
 
@@ -53,7 +53,7 @@ export class Lead {
       link = new Link(await within(mine.accept(await within(reply, 30_000)), 20_000), this.slow);
       if (this.stopped) throw new LeftError();
       const ask = link.ask.bind(link); link.ask = (m, ...rest) => ask(m, ...rest).catch((e) => { if (m.do === "load" && !(e instanceof LeftError)) p.broken = true; throw e; });
-      p.link = link; p.since = Date.now(); p.helper = await within(this.group.add(link), 15_000); this.build();
+      p.link = link; p.since = Date.now(); p.helper = await within(this.group.add(link), 15_000); if (this.group.ready) this.share(); else this.build();
     } catch { p.invite?.cancel(); link?.close(); this.strike(p); } finally { p.busy = false; p.answer = p.invite = null; this.report(); }
   }
   /** Each failure in a row doubles the wait before the next try, so one bad computer can't keep breaking the group. */
@@ -66,6 +66,26 @@ export class Lead {
   }
 
   // ---- sharing out the layers ----
+  /**
+   * Someone joined while the model is running. They load their part first, which nobody else notices. The group switches
+   * over only when no answer is being written, however long that takes, so joining never touches anyone's answer.
+   */
+  async share() {
+    this.joined = true; if (this.sharing) return; this.sharing = true; let fails = 0;
+    try {
+      while (this.joined && !this.stopped) {
+        this.joined = false; await sleep(JOIN_MS); // people often arrive together
+        if (!this.group.ready || this.building) return; // whoever is loading now looks again afterwards
+        let go; try { go = await within(this.group.prepare(this.modelId, this.quit.signal), DOWNLOAD_MS); } catch {
+          for (const p of this.peers.values()) if (p.broken) { p.broken = false; p.link?.close(); }
+          if (++fails < 3) this.joined = true; continue;
+        }
+        while (go && this.jobs.size && !this.joined && !this.stopped && this.group.ready) await sleep(100);
+        if (this.joined) continue; if (!go || this.stopped || !this.group.ready || this.building) return;
+        this.group.ready = false; await this.build(); // no waiting between the check above and this
+      }
+    } finally { this.sharing = false; }
+  }
   /** Loads the model as soon as the group has room for it, and again after a computer leaves. */
   async build() {
     this.again = true; if (this.building) return; this.building = true; let fails = 0;
@@ -79,7 +99,7 @@ export class Lead {
             if (this.stopped) throw new LeftError(); // this ends the download
             const all = parts.at(-1).to; this.phase = "loading"; this.missing = null; this.group.parts = parts; this.progress = parts.reduce((a, x, i) => a + (x.to - x.from) * shares[i], 0) / all; this.report();
           });
-          this.phase = "ready"; this.missing = null; for (const go of [...this.waiting]) go();
+          this.phase = "ready"; this.missing = null; for (const go of [...this.waiting]) go(); if (this.group.helpers.some((h) => !(h.to > h.from))) this.share();
         } catch (e) {
           if (this.stopped) return;
           if (e.missing) { this.phase = "waiting"; this.missing = e.missing / GB; this.hostShort = /This computer/.test(e.message); continue; } // someone new joining sets `again`
@@ -136,7 +156,7 @@ export class Lead {
   forget(who) { const chat = this.chats.get(who); if (!chat) return; this.chats.delete(who); (chat.turn ?? Promise.resolve()).catch(() => {}).then(() => { this.group.forget(chat); chat.ids = []; }); }
 
   stop() {
-    if (this.stopped) return; this.stopped = true; clearTimeout(this.timer); this.cancelAll(); this.chats.clear();
+    if (this.stopped) return; this.stopped = true; this.quit.abort(); clearTimeout(this.timer); this.cancelAll(); this.chats.clear();
     for (const p of this.peers.values()) { p.invite?.cancel(); p.link?.close(); }
     if (!this.building) this.group.stage?.destroy();
   }
