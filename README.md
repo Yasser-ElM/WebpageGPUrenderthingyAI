@@ -1,5 +1,7 @@
 # GPU Share (WebGPU + WebLLM)
 
+**Live site: https://webpagegpurenderthingyai.ye96911.workers.dev**
+
 Chat with open AI models that run in people's browser tabs, using WebLLM (WebGPU). No account, no credits. It is for computers: phones and tablets are not supported.
 
 Two ways to use it:
