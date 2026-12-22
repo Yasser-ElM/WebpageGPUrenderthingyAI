@@ -11,7 +11,7 @@ const slow = { delay: Math.min(1000, +q.get("delay") || 0), mbps: Math.max(0, +q
 const math = ["float", "int"].includes(q.get("math")) ? q.get("math") : undefined; // skips the speed test at loading
 const problem = (e) => { $("problem").textContent = e ? e.message ?? e : ""; };
 /** Fills in what this computer can hold. The list is only for people who know better than the check. */
-const options = (list, line, { gb }) => { list.add(new Option("Automatic", gb)); for (const n of [0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24]) list.add(new Option(`${n} GB`, n)); line.textContent = `This computer can contribute about ${gb} GB of graphics memory. That's an estimate with some left free for your other apps. Its part of the model depends on that and on its speed.`; };
+const options = (list, line, { gb }) => { list.add(new Option("Automatic", gb)); for (const n of [0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24]) list.add(new Option(`${n} GB`, n)); line.textContent = `This computer can contribute about ${gb} GB of graphics memory. That's an estimate with some left free for your other apps. Closing games and other apps can raise it.`; };
 
 const helping = q.has("help") || location.hash.length > 20;
 if (helping) { $("swap").href = "/split"; $("swap").textContent = "Start your own group instead"; }
@@ -21,7 +21,7 @@ if (gpu) {
   if (gpu.software) problem("No graphics card is being used here, so this will be very slow.");
   const spare = await measure().catch(problem); $("checking").hidden = true;
   // The test helper is on the same computer as the Host, so it only takes a third.
-  if (spare) { if (q.get("help")) spare.gb = Math.max(0.1, Math.floor(spare.gb * 10 / 3) / 10); $(helping ? "helper" : "host").hidden = false; (helping ? helperPage : hostPage)(spare); }
+  if (spare) { if (+q.get("gb") > 0) spare.gb = +q.get("gb"); /* for testing: pretend to have this much */ else if (q.get("help")) spare.gb = Math.max(0.1, Math.floor(spare.gb * 10 / 3) / 10); $(helping ? "helper" : "host").hidden = false; (helping ? helperPage : hostPage)(spare); }
 } else $("checking").hidden = true;
 
 function helperPage(spare) {
@@ -114,7 +114,7 @@ function hostPage(spare) {
         else if (data.from) { const i = await invite(); open.set(data.from, i); bc.postMessage({ to: data.from, code: i.code }); }
       } catch (e) { problem(e); } };
     }
-    window.open(`/split?help=${room}${slow.delay ? `&delay=${slow.delay}` : ""}${slow.mbps ? `&mbps=${slow.mbps}` : ""}${math ? `&math=${math}` : ""}`);
+    window.open(`/split?help=${room}${slow.delay ? `&delay=${slow.delay}` : ""}${slow.mbps ? `&mbps=${slow.mbps}` : ""}${math ? `&math=${math}` : ""}${q.get("gb") ? `&gb=${+q.get("gb")}` : ""}`);
   };
   let pending = null;
   const closeInvite = () => { $("inviting").hidden = true; $("add").disabled = false; $("paste").value = ""; pending = null; };

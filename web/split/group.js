@@ -106,7 +106,9 @@ export class Group {
   async load(id, onProgress) {
     // Room for one chat per person if it fits. With less, people take turns and chats are re-read when they swap.
     let chats = this.id === id && this.slots.length ? this.slots.length : Math.min(MAX_CHATS, 1 + this.helpers.length), parts = await this.plan(id, chats);
-    while (parts.missing && chats > 1) parts = await this.plan(id, --chats);
+    // Remembering more chats at once is never worth bringing in another computer.
+    const used = (p) => p.filter((x) => x.to > x.from).length, least = await this.plan(id, 1);
+    while (chats > 1 && (parts.missing || used(parts) > used(least))) parts = await this.plan(id, --chats);
     if (parts.missing) throw Object.assign(new Error(parts.host ? "This computer doesn't have enough graphics memory for its part: it holds the word list and picks the words." : `The group needs about ${(parts.missing / 2 ** 30).toFixed(1)} GB more memory.`), { missing: parts.missing });
     this.ready = false; const epoch = ++this.epoch, members = [...this.helpers], shares = parts.map(() => 0), tell = (i, p) => { shares[i] = p; onProgress?.(shares, parts); };
     const mine = () => this.alone(async () => {

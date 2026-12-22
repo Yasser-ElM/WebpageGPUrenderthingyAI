@@ -3,9 +3,9 @@
 // Too much gives an error, or reading suddenly gets slow because the rest spilled into ordinary memory.
 import { openGpu, speedTest } from "./gpu.js";
 
-const GB = 2 ** 30, CHUNK = 256 * 2 ** 20;
+const GB = 2 ** 30, CHUNK = 128 * 2 ** 20;
 export const MOST = 24 * GB; // never tries for more than this
-const SAFE = 0.75;           // of what worked: the screen, other apps and the browser need some too
+const SAFE = 0.9, SHARED_SAFE = 0.75; // how much of what worked to use. What other apps hold already is left out by the test itself
 const OWN_RATE = 150;        // GB/s. Memory shared with the processor is slower than this on ordinary computers
 
 const READ = `@group(0) @binding(0) var<storage, read> x: array<vec4u>;
@@ -53,7 +53,7 @@ export async function probe(mem, limit, { ms = 6000 } = {}) {
   /** Grows by n chunks. False if they don't fit, or only by spilling into slower memory. */
   const grow = async (n) => {
     if (!(await mem.take(n))) return false; held += n; let rate = 0;
-    for (let i = 0; i < 3 && rate <= best * 0.5; i++) rate = (held * mem.chunk) / 1e6 / Math.max(await mem.read(), 0.01); // another app can cause one slow reading, not three
+    for (let i = 0; i < 2 && rate <= best * 0.5; i++) rate = (held * mem.chunk) / 1e6 / Math.max(await mem.read(), 0.01); // another app can cause one slow reading, not two
     if (rate <= best * 0.5) { mem.drop(n); held -= n; return false; }
     best = Math.max(best, rate); good = held * mem.chunk; return true;
   };
@@ -68,11 +68,10 @@ export async function probe(mem, limit, { ms = 6000 } = {}) {
   return mem.lost ? good / 2 : good; // the driver gave up: stay well away from there
 }
 
-/** The most worth trying, in bytes. A graphics chip without its own memory uses the computer's, which everything else needs too. */
-export function ceiling({ vendor = "", ramGB = 4, most = MOST }, rate) {
-  const own = /nvidia/i.test(vendor) || (!/apple/i.test(vendor) && rate > OWN_RATE);
-  return Math.min(most / SAFE, own ? Infinity : (ramGB * GB) / 2);
-}
+/** Does the graphics chip have its own memory? If not, it uses the computer's, which everything else needs too. */
+const own = (vendor, rate) => /nvidia/i.test(vendor) || (!/apple/i.test(vendor) && rate > OWN_RATE);
+/** The most worth trying, in bytes. */
+export const ceiling = ({ vendor = "", ramGB = 4, most = MOST }, rate) => (own(vendor, rate) ? most / SAFE : Math.min(most / SHARED_SAFE, (ramGB * GB) / 2));
 
 /**
  * Takes a few seconds and gives the memory back afterwards. `most` is the most this computer could be asked for, in bytes.
@@ -82,7 +81,8 @@ export async function measure({ most = MOST } = {}) {
   const gpu = await openGpu(), { device, vendor, software } = gpu; // its own connection to the card, so a failure here breaks nothing else
   try {
     const speed = await speedTest(device), ramGB = navigator.deviceMemory || 4; // rounded and capped by the browser, and missing in some
-    const bytes = software ? Math.min(GB, (ramGB * GB) / 8) : Math.min(most, SAFE * await probe(gpuMemory(device), (rate) => ceiling({ vendor, ramGB, most }, rate)));
+    let safe = SHARED_SAFE, bytes = Math.min(GB, (ramGB * GB) / 8);
+    if (!software) { const fits = await probe(gpuMemory(device), (rate) => { if (own(vendor, rate)) safe = SAFE; return ceiling({ vendor, ramGB, most }, rate); }); bytes = Math.min(most, safe * fits); }
     const gb = Math.floor((bytes / GB) * 10) / 10; if (!gb) throw new Error("There isn't enough free graphics memory right now. Close other apps or tabs that use it, then try again.");
     return { gb, speed: Math.round(speed * 10) / 10 || 0.1 };
   } finally { device.destroy(); }

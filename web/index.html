@@ -181,7 +181,7 @@ let spare = null, checking = null;
 function check(m) {
   if (checking) return; spare = null; $("yes").disabled = true; $("spare").textContent = "Checking how much this computer can take on. This takes a few seconds...";
   checking = import("/split/measure.js").then(({ measure }) => measure({ most: m.vramMB * 1.1 * 2 ** 20 })).then((r) => {
-    spare = r; $("yes").disabled = false; $("spare").replaceChildren("This computer can contribute ", el("b", { textContent: `about ${r.gb} GB` }), " of graphics memory. That's an estimate. It gets a part of the model that suits its memory and speed.");
+    spare = r; $("yes").disabled = false; $("spare").replaceChildren("This computer can contribute ", el("b", { textContent: `about ${r.gb} GB` }), " of graphics memory. That's an estimate of what's free right now. Closing games and other apps can raise it.");
   }, (err) => { $("spare").textContent = err.message; }).finally(() => { checking = null; });
 }
 $("power").onclick = () => (sharer.state.phase === "off" ? askToShare() : sharer.stop());

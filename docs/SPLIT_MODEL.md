@@ -25,9 +25,11 @@ If a computer leaves, the answer pauses and the text so far is kept. The layers 
 1. **Speed:** it times the engine's own maths on made-up weights.
 2. **Memory:** browsers don't say how much graphics memory there is. So it fills some, reads it all back, and grows by a quarter each time. It stops when the card reports an error, when reading gets twice as slow (the rest spilled into ordinary memory), or after about 6 seconds. Then it gives everything back.
 3. **Shared memory:** a graphics chip without its own memory uses the computer's. There it stops at half of `navigator.deviceMemory`, or of 4 GB if the browser doesn't tell. That number is rounded and capped, so computers with a lot of memory are underestimated. It counts as having its own memory if it is made by NVIDIA, or isn't Apple's and reads faster than 150 GB/s.
-4. **Margin:** only 75% of what worked is used, and never more than 24 GB.
+4. **Margin:** 90% of what worked is used if the chip has its own memory, 75% if it shares. Never more than 24 GB.
 
-`plan.js` then gives each layer to whoever would finish it first, up to what each can hold. So a computer twice as fast gets about twice the layers if they fit. If one still runs out of memory while loading, it tries again with 70% of the amount. "Advanced" has a manual setting. The estimate is a guess, not a measurement of the card's real size.
+`plan.js` then uses as few computers as it can, because each extra one adds a trip over the network to every word. If the lead can hold the whole model, it takes the full load. Otherwise the fastest computer is filled up first, and the next only takes what is left. If one still runs out of memory while loading, it tries again with 70% of the amount. "Advanced" has a manual setting. The result is what is free right now, not the card's size.
+
+On a real NVIDIA (Turing) card in a Windows PC, reading took 140 ms at 2.5 GB and 1,000 to 1,650 ms at 2.75 GB, so the edge is easy to see. Other cards haven't been tried.
 
 | File in `web/split/` | Role |
 |---|---|
@@ -65,7 +67,7 @@ Check it: `npm run dev`, then `node scripts/split-room-check.mjs <SmolLM2-135M-I
 ## Try it
 - **One computer:** open `/split`, press "Load the model". "Open a test helper here" adds a second tab, only to try out splitting: it adds no power.
 - **Two computers:** press "Invite another computer", send the link, paste back the reply code. No server carries the numbers.
-- `?delay=20&mbps=20` on both ends pretends the connection is slower. `?full` sends 32-bit numbers. `?math=` picks a way to multiply. `?exact` always picks the likeliest word.
+- `?delay=20&mbps=20` on both ends pretends the connection is slower. `?gb=0.09` pretends to have that much graphics memory. `?full` sends 32-bit numbers. `?math=` picks a way to multiply. `?exact` always picks the likeliest word.
 
 ## What was checked (2026-12-22)
 All of this ran in Chromium with SwiftShader, which runs the real WebGPU code on the **processor**. So the speeds say nothing about real graphics cards. Yasser has run it on a home PC, downloading from Hugging Face, and it answered, but at 0.4 word pieces a second. The speed fixes above came after that and have not been tried on a real graphics card yet.
