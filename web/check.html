@@ -1,5 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Device check</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body><main><h1>Can this device run models?</h1><pre id="o"></pre></main>
+<title>Device check</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css">
+<link rel="preload" href="/api/config" as="fetch" crossorigin><link rel="modulepreload" href="/app.js"><link rel="modulepreload" href="/lib.js"></head><body><main><h1>Can this device run models?</h1><pre id="o"></pre></main>
 <script type="module">
 import { deviceMemory, suggested } from "/app.js";
 const o = document.getElementById("o"), log = (s) => (o.textContent += s + "\n");

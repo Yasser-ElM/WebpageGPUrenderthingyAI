@@ -1,6 +1,7 @@
 // Runs a group of layers of a language model on the graphics card. One Stage = one computer's share of the model.
 // The maths below is WGSL, the language WebGPU runs on the graphics card.
-import { gpuBytes, gpuFormat, readRow, toFloats, toGpu, unzip } from "./quant.js";
+import { readAll } from "./gguf.js";
+import { gpuBytes, gpuFormat, readRow, toFloats, toGpu } from "./quant.js";
 
 /** Most words handled in one go while reading a prompt. */
 export const BATCH = 32;
@@ -171,7 +172,7 @@ const outOfMemory = () => Object.assign(new Error("A graphics card ran out of me
 /** The pieces of the file that layers from to to need. The Host also needs the word list and the word picker. */
 const tensorsFor = (model, { from, to, host }) => [...model.tensors.values()].filter((t) => { const m = /^blk\.(\d+)\./.exec(t.name); return m ? +m[1] >= from && +m[1] < to : host; });
 /** Puts those pieces in the browser's cache, so a Stage can load them quickly later. */
-export async function download(model, part, signal) { for (const t of tensorsFor(model, part)) { signal?.throwIfAborted(); await model.source.read(t.offset, t.bytes); } }
+export async function download(model, part, signal) { for await (const _ of readAll(model.source, tensorsFor(model, part), undefined, signal)); }
 
 export class Stage {
   /** Holds layers from (included) to to (not included), and remembers `chats` separate chats. math: "float" or "int" skips the speed test. The Host's stage also has the word list and the word picker. */
@@ -212,17 +213,15 @@ export class Stage {
     const total = wanted.reduce((n, t) => n + t.bytes, 0); let done = 0; const got = this.got = {};
     this.device.pushErrorScope("out-of-memory"); this.device.pushErrorScope("validation");
     try {
-      for (const t of wanted) {
-        signal?.throwIfAborted();
-        const raw = await source.read(t.offset, t.bytes, (n) => onProgress?.(done += n, total));
+      for await (const [t, raw] of readAll(source, wanted, (n) => onProgress?.(done += n, total), signal)) {
         if (t.rows === 1) { got[t.name] = { buf: this.upload(toFloats(t, raw)) }; continue; }
         const data = toGpu(t, raw), e = got[t.name] = { fmt: gpuFormat(t.type), rows: t.rows, cols: t.cols };
         if (t.name === "token_embd.weight") this.words = { ...e, data };
         if (t.name === "token_embd.weight" && !c.tied) continue;
-        const flat = unzip(e.fmt, data); e.bytes = data.byteLength;
+        e.bytes = data.byteLength;
         e.buf = this.buffer(data.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
-        for (let i = 0, step = 4 << 20; i < flat.length; i += step) { // 16 MB at a time
-          this.device.queue.writeBuffer(e.buf, i * 4, flat, i, Math.min(step, flat.length - i)); await this.device.queue.onSubmittedWorkDone();
+        for (let i = 0, step = 4 << 20; i < data.length; i += step) { // 16 MB at a time
+          this.device.queue.writeBuffer(e.buf, i * 4, data, i, Math.min(step, data.length - i)); await this.device.queue.onSubmittedWorkDone();
         }
       }
       if (this.math !== "int" && this.math !== "float") await this.tune(got[`blk.${this.from}.ffn_down.weight`] ?? got["output.weight"] ?? got["token_embd.weight"]);

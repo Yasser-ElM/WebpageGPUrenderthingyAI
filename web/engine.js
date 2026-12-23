@@ -6,7 +6,10 @@ const FINGERPRINT = "sha384-Ref84b4rj3w459Bs/OGwaU2/d/XWiolN9Bp7MM/4sEPtBCVvkEGE
 export const mock = new URLSearchParams(location.search).has("mock"); // ?mock=1: try the site without loading a model
 let lib, engine, loaded, running, turn = Promise.resolve();
 
-export const library = async () => (lib ??= await fetchLibrary());
+/** Fetched once, even if two parts of the page ask at the same moment. After a failure the next one tries again. */
+export const library = () => (lib ??= fetchLibrary().catch((err) => { lib = undefined; throw err; }));
+/** Someone is about to need a model: fetch the library (about 2 MB, kept by the browser) while they are still typing or reading. */
+export const warmUp = () => { if (!mock && navigator.gpu) library().catch(() => {}); };
 async function fetchLibrary() {
   let code; try { const r = await fetch(WEBLLM, { integrity: FINGERPRINT, credentials: "omit" }); if (r.ok) code = await r.blob(); } catch { /* offline, blocked, or not the file we expect */ }
   if (!code) throw new Error("Couldn't load the model library. Check your connection and try again.");

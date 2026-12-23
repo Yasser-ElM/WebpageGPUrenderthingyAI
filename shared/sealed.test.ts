@@ -94,3 +94,10 @@ test("ATTACK: in a locked split room the matchmaker can't get between two comput
   for (const [code, label] of [[offer, "invite 1"], [sealed, "invite 2"], [sealed, "reply 1"], [await spy.wrap(offer, "invite 1"), "invite 1"]]) await assert.rejects(helper.unwrap(code, label));
   const open = introductions(ROOM, null); assert.equal(await open.unwrap(await open.wrap(offer, "a"), "b"), offer, "an open room has nothing to protect them with");
 });
+test("quick words share a box, slow words go out at once, and none are lost", async () => {
+  const helper = await createHelper({ room: ROOM }), s = await sealQuestion({ helper: helper.pub, room: ROOM, messages: chat("hi") }), sent: any[] = [], c = await helper.open(s, (m: any) => sent.push(m)), wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  c.say("first "); await wait(10); assert.equal(sent.length, 1, "the first word never waits");
+  await wait(60); c.say("second "); await wait(10); assert.equal(sent.length, 2, "nor does one after a pause");
+  for (let i = 0; i < 100; i++) c.say(`${i} `); await c.end({ truncated: false }); assert.ok(sent.length <= 5, `${sent.length} boxes`);
+  let text = ""; for (const m of sent) text += (await s.open(m.box)).t ?? ""; assert.equal(text, `first second ${Array.from({ length: 100 }, (_, i) => `${i} `).join("")}`);
+});

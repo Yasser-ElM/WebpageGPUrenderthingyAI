@@ -9,6 +9,9 @@ const load = () => (lib ??= new Promise((ok, no) => {
   document.head.append(s);
 }));
 
+/** Fetches the check ahead of time. If that fails, humanToken tries again and says so. */
+export const warmUp = () => { load().catch(() => {}); };
+
 /** Runs the check inside `box` and gives back proof. Proof works once and goes stale after five minutes, so ask right before each use. */
 export async function humanToken(box, sitekey) {
   if (!sitekey) return undefined;

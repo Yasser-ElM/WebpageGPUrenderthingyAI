@@ -5,12 +5,12 @@ const CACHE = "split-engine-v1";
 /** Reads byte ranges over HTTP and keeps them in the browser's cache. */
 export class HttpSource {
   constructor(url) { this.url = url; }
-  async read(offset, length, onBytes) {
+  async read(offset, length, onBytes, signal) {
     const key = `${this.url}${this.url.includes("?") ? "&" : "?"}bytes=${offset}-${length}`;
     const cache = await globalThis.caches?.open(CACHE).catch(() => null);
     const hit = await cache?.match(key).catch(() => null);
     if (hit) { const b = await hit.arrayBuffer(); if (b.byteLength === length) { onBytes?.(length); return b; } }
-    const res = await fetch(this.url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` } });
+    const res = await fetch(this.url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, signal });
     // 200 means the server ignored the range and is sending the whole model.
     if (res.status !== 206) { await res.body?.cancel(); throw new Error(res.ok ? "This model's server can't send part of a file" : `Could not download the model (error ${res.status})`); }
     const out = new Uint8Array(length); let n = 0;
@@ -24,6 +24,25 @@ export class HttpSource {
     if (n === length) await cache?.put(key, new Response(out)).catch(() => {});
     return n === length ? out.buffer : out.buffer.slice(0, n);
   }
+}
+
+const AHEAD = 4, AHEAD_BYTES = 64 << 20;
+/**
+ * Reads pieces of the file in order, a few at once: a model has hundreds, and asking for each one takes a trip to the server
+ * however small it is. While one piece is being worked on, the next are already on their way. At most AHEAD_BYTES wait in
+ * memory, unless a single piece is bigger. Gives [tensor, its bytes].
+ */
+export async function* readAll(source, tensors, onBytes, signal) {
+  const stop = new AbortController(), either = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, coming = []; let next = 0, waiting = 0;
+  try {
+    while (next < tensors.length || coming.length) {
+      while (next < tensors.length && coming.length < AHEAD && (!coming.length || waiting + tensors[next].bytes <= AHEAD_BYTES)) {
+        const t = tensors[next++], bytes = source.read(t.offset, t.bytes, onBytes, either); bytes.catch(() => {}); // a failure is reported when its turn comes
+        waiting += t.bytes; coming.push({ t, bytes });
+      }
+      const { t, bytes } = coming.shift(), b = await bytes; signal?.throwIfAborted(); waiting -= t.bytes; yield [t, b];
+    }
+  } finally { stop.abort(); } // after a failure, the pieces still on their way aren't wanted
 }
 
 class Short extends Error {}
@@ -73,10 +92,12 @@ function parse(buf) {
 
 /** Opens a model: reads its header (settings, word list, where each layer sits) and nothing else. */
 export async function openModel(source) {
+  let buf = await source.read(0, 4 << 20);
   for (let size = 4 << 20; size <= 256 << 20; size *= 2) {
-    const buf = await source.read(0, size);
     try { const { meta, tensors } = parse(buf); return { source, meta, tensors, cfg: config(meta, tensors) }; }
     catch (e) { if (!(e instanceof Short) || buf.byteLength < size) throw e instanceof Short ? new Error("The model file is cut short") : e; }
+    // Not all of it yet: fetch as much again, and keep what we have.
+    const more = await source.read(size, size), both = new Uint8Array(size * 2); both.set(new Uint8Array(buf)); both.set(new Uint8Array(more), size); buf = both.buffer;
   }
   throw new Error("The model's header is too big");
 }
