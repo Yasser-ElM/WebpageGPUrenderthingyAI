@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 const load = (f: string) => import(new URL(`../../web/split/${f}.js`, import.meta.url).href);
-const { planSplit } = await load("plan"), { fromHalf, toHalf, toGpu, readRow, gpuFormat } = await load("quant"), { Link, LeftError } = await load("link"), { Tokenizer } = await load("tokenizer"), { Group } = await load("group"), { ceiling, probe } = await load("measure");
+const { planSplit } = await load("plan"), { fromHalf, toHalf, toGpu, readRow, gpuFormat } = await load("quant"), { Link, LeftError } = await load("link"), { Tokenizer } = await load("tokenizer"), { Group } = await load("group"), { ceiling, probe } = await load("measure"), { GGML, openModel, readAll } = await load("gguf");
 
 test("shares out every layer once, in order, by how much each computer can hold", () => {
   const layers = new Array(30).fill(10);
@@ -48,6 +48,47 @@ test("plain 32-bit weights are stored in 8 bits within half a step", () => {
   const x = Float32Array.from({ length: 96 }, (_, i) => Math.sin(i) * (1 + (i >> 5))), t = { name: "t", type: 0, cols: 32, rows: 3 }, out = new Float32Array(96), g = toGpu(t, x.buffer);
   for (let r = 0; r < 3; r++) readRow(gpuFormat(0), g, 32, r, out, r * 32);
   x.forEach((v, i) => assert.ok(Math.abs(v - out[i]) <= (1 + (i >> 5)) / 127 / 2 + 1e-6));
+});
+
+/** The number formats, decoded one weight at a time straight from their description. Slow, but easy to check by eye. */
+const plainly: Record<string, (v: DataView, i: number) => number> = {
+  Q4_0: (v, i) => { const at = (i >> 5) * 18, j = i & 31, q = v.getUint8(at + 2 + (j & 15)); return fromHalf(v.getUint16(at, true)) * ((j < 16 ? q & 15 : q >> 4) - 8); },
+  Q4_1: (v, i) => { const at = (i >> 5) * 20, j = i & 31, q = v.getUint8(at + 4 + (j & 15)); return fromHalf(v.getUint16(at, true)) * (j < 16 ? q & 15 : q >> 4) + fromHalf(v.getUint16(at + 2, true)); },
+  Q8_0: (v, i) => { const at = (i >> 5) * 34; return fromHalf(v.getUint16(at, true)) * v.getInt8(at + 2 + (i & 31)); },
+  Q4_K: (v, i) => {
+    const at = (i >> 8) * 144, b = (i & 255) >> 5, j = i & 31, k = (n: number) => v.getUint8(at + 4 + n), q = v.getUint8(at + 16 + (b >> 1) * 32 + j);
+    const scale = b < 4 ? k(b) & 63 : (k(b + 4) & 15) | ((k(b - 4) >> 6) << 4), low = b < 4 ? k(4 + b) & 63 : (k(b + 4) >> 4) | ((k(b) >> 6) << 4);
+    return fromHalf(v.getUint16(at, true)) * scale * (b & 1 ? q >> 4 : q & 15) - fromHalf(v.getUint16(at + 2, true)) * low;
+  },
+  Q6_K: (v, i) => { const at = (i >> 8) * 210, j = i & 255, r = j & 127, h = j >> 7, low = (v.getUint8(at + h * 64 + (r & 63)) >> (r >> 6 ? 4 : 0)) & 15, high = (v.getUint8(at + 128 + h * 32 + (r & 31)) >> ((r >> 5) * 2)) & 3; return fromHalf(v.getUint16(at + 208, true)) * v.getInt8(at + 192 + (j >> 4)) * ((low | (high << 4)) - 32); },
+};
+test("weights in every packed format come out as the numbers the format describes", () => {
+  const heads: Record<string, number[]> = { Q4_0: [0], Q4_1: [0, 2], Q8_0: [0], Q4_K: [0, 2], Q6_K: [208] }, cols = 256, rows = 40;
+  for (const [type, g] of Object.entries(GGML) as [string, any][]) {
+    if (!plainly[g.name]) continue; const buf = new Uint8Array(((cols * rows) / g.block) * g.bytes).map((_, i) => (i * 2654435761) >>> 24), v = new DataView(buf.buffer);
+    for (let at = 0, n = 1; at < buf.length; at += g.bytes) for (const h of heads[g.name]) v.setUint16(at + h, toHalf(0.001 * (1 + (n++ % 13))), true); // sensible scales
+    const data = toGpu({ name: "t", cols, rows, type: +type }, buf.buffer), row = new Float32Array(cols);
+    for (let r = 0; r < rows; r++) {
+      const want = Array.from({ length: cols }, (_, i) => plainly[g.name](v, r * cols + i)); readRow(gpuFormat(+type), data, cols, r, row, 0);
+      for (let b = 0; b < cols; b += 32) { const most = Math.max(...want.slice(b, b + 32).map(Math.abs)), slack = g.name === "Q6_K" ? most / 127 / 2 + 1e-6 : most * 2e-3 + 1e-6; for (let i = b; i < b + 32; i++) assert.ok(Math.abs(row[i] - want[i]) <= slack, `${g.name} row ${r} number ${i}: ${row[i]} instead of ${want[i]}`); }
+    }
+  }
+});
+test("reads a model's pieces a few at a time, in order, without filling the memory", async () => {
+  const MB = 2 ** 20, sizes = [1, 1, 1, 1, 1, 1, 50, 50, 100, 1, 1], tensors = sizes.map((n, i) => ({ name: `t${i}`, offset: i, bytes: n * MB })); let now = 0, most = 0, bytes = 0, mostBytes = 0; const seen: string[] = [];
+  const source = { async read(offset: number, n: number) { most = Math.max(most, ++now); bytes += n; if (now > 1) mostBytes = Math.max(mostBytes, bytes); await new Promise((r) => setTimeout(r, (offset * 7) % 5)); now--; bytes -= n; return offset; } };
+  for await (const [t, b] of readAll(source, tensors)) { assert.equal(b, t.offset); seen.push(t.name); } assert.deepEqual(seen, tensors.map((t) => t.name)); assert.ok(most > 1 && most <= 4, `${most} at once`); assert.ok(mostBytes <= 64 * MB);
+  // One failed piece ends it, and the ones behind it are called off.
+  let stopped = 0; const bad = { read: (offset: number, _n: number, _f: unknown, signal: AbortSignal) => offset === 1 ? Promise.reject(new Error("no luck")) : offset < 1 ? Promise.resolve(0) : new Promise((_, no) => signal.addEventListener("abort", () => { stopped++; no(signal.reason); })) };
+  await assert.rejects(async () => { for await (const _ of readAll(bad, tensors)); }, /no luck/); assert.ok(stopped >= 1);
+  const quit = new AbortController(); quit.abort(new Error("left")); await assert.rejects(async () => { for await (const _ of readAll(source, tensors, undefined, quit.signal)); }, /left/);
+});
+test("a long header is fetched piece by piece, never the same bytes twice", async () => {
+  const parts: Buffer[] = [], u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); parts.push(b); }, u64 = (n: number) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); parts.push(b); }, str = (s: string) => { u64(s.length); parts.push(Buffer.from(s)); };
+  parts.push(Buffer.from("GGUF")); u32(3); u64(1); u64(3); str("long"); u32(8); str("x".repeat(9 << 20)); str("general.architecture"); u32(8); str("llama"); str("llama.block_count"); u32(4); u32(7); str("token_embd.weight"); u32(2); u64(32); u64(5); u32(0); u64(0);
+  const file = Buffer.concat([...parts, Buffer.alloc(20 << 20)]), asked: number[][] = [], m = await openModel({ async read(o: number, n: number) { asked.push([o, n]); return new Uint8Array(file.subarray(o, o + n)).buffer; } });
+  assert.equal(m.cfg.layers, 7); assert.equal(m.cfg.vocab, 5); let end = 0; for (const [o, n] of asked) { assert.equal(o, end); end += n; }
+  await assert.rejects(openModel({ async read(o: number, n: number) { return new Uint8Array(file.subarray(o, Math.min(o + n, 1 << 20))).buffer; } }), /cut short/);
 });
 
 function pair() { // two ends of a pretend connection

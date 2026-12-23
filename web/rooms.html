@@ -1,5 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Rooms</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body><main>
+<title>Rooms</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css">
+<link rel="preload" href="/api/config" as="fetch" crossorigin><link rel="modulepreload" href="/app.js"><link rel="modulepreload" href="/lib.js"><link rel="modulepreload" href="/human.js"><link rel="modulepreload" href="/seal.js"></head><body><main>
 <div class="head"><h1>Rooms</h1><button class="primary" id="open">Start a room</button></div>
 <p class="mute">Each room runs one AI model on the computers of the people in it. Join one to chat, and add your own computer's power if you want.</p>
 <form class="card" id="create" hidden><h2>Start a room</h2>
@@ -19,7 +20,7 @@
 </main>
 <script type="module">
 import { $, api, cfg, el, forgetRoom, needs, roomModels, saveRoom, savedRooms, suggested } from "/app.js";
-import { humanToken } from "/human.js";
+import { humanToken, warmUp } from "/human.js";
 import { codeKeys, newCode } from "/seal.js";
 const byId = Object.fromEntries(roomModels.map((m) => [m.id, m])), plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -56,7 +57,7 @@ function mode() {
 for (const i of document.querySelectorAll("input[name=mode]")) i.onchange = mode;
 mode();
 const show = (on) => { $("create").hidden = !on; $("open").hidden = on; if (on) $("name").focus(); };
-$("open").onclick = () => show(true); $("cancel").onclick = () => show(false);
+$("open").onclick = () => { show(true); if (cfg.turnstileSiteKey) warmUp(); }; $("cancel").onclick = () => show(false);
 $("create").onsubmit = async (e) => {
   e.preventDefault(); $("err").textContent = ""; $("go").disabled = true;
   try {

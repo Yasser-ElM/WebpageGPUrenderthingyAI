@@ -153,6 +153,11 @@ export class Hub {
       ...summarize(this.metrics),
     };
   }
+  /** Just the numbers for the list of rooms. Asked for on every change, so it leaves out the timings, which need sorting. */
+  live() {
+    const now = this.now(); let devices = 0, busy = 0; for (const w of this.workers.values()) if (isHealthy(w, now)) { devices++; if (w.inflight > 0) busy++; }
+    return { devices, busy, people: this.clients.size, queued: this.queue.length, inflight: this.jobs.size };
+  }
   /** Per-device view, for people in the room. */
   devices() {
     const now = this.now();
@@ -189,7 +194,8 @@ export class Hub {
   private ensureSweeper(): void {
     if (!this.sweeper) this.sweeper = setInterval(() => this.sweep(), 5_000);
   }
-  private send(peer: Peer, obj: object): void { try { peer.conn.send(JSON.stringify(obj)); } catch { /* socket gone */ } }
+  private send(peer: Peer, obj: object): void { this.sendText(peer, JSON.stringify(obj)); }
+  private sendText(peer: Peer, text: string): void { try { peer.conn.send(text); } catch { /* socket gone */ } }
   private drop(peer: Peer, code: number, reason: string): void {
     try { peer.conn.close(code, reason); } catch { /* already closed */ }
     this.cleanup(peer);
@@ -201,8 +207,8 @@ export class Hub {
     this.telling ??= setTimeout(() => { this.telling = undefined; if (this.peers.size) this.broadcastStats(); }, 300);
   }
   private broadcastStats(): void {
-    const s = this.stats(); this.toldPeople = this.clients.size;
-    for (const c of this.clients) this.send(c.peer, s);
+    const s = JSON.stringify(this.stats()); this.toldPeople = this.clients.size; // everyone hears the same, so it is written out once
+    for (const c of this.clients) this.sendText(c.peer, s);
     this.opts.onChange?.();
   }
   /** A model's own output limits where it has them, otherwise the defaults. */

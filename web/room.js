@@ -2,11 +2,15 @@
 /** Errors that reconnecting cannot fix. */
 export const FATAL = new Set(["no_room", "bad_model", "need_code", "wrong_code", "too_many_tries", "human_check", "too_many_clients", "too_many_workers"]);
 
+/** Opens the line to a room without saying anything yet. It takes a few trips back and forth, so it can start while the page does something else. */
+export const callRoom = (id) => new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?room=${id}`);
+
 /**
  * before() may finish some work ahead of every (re)connect, then hello() is sent. onMessage(message) gets everything the matchmaker says,
  * onChange() runs when the connection opens for business or drops. A fatal error stops it for good.
+ * `line` is what callRoom() gave, if the page called ahead.
  */
-export function connectRoom({ id, before, hello, onMessage, onChange }) {
+export function connectRoom({ id, line, before, hello, onMessage, onChange }) {
   let stopped = false, delay = 0, timer;
   const net = {
     ws: null, ready: false, heard: 0,
@@ -17,8 +21,8 @@ export function connectRoom({ id, before, hello, onMessage, onChange }) {
   };
   async function open() {
     if (before) { try { await before(); } catch { return retry(); } if (stopped) return; }
-    const ws = (net.ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?room=${id}`));
-    ws.onopen = () => ws.send(JSON.stringify(hello()));
+    const ws = (net.ws = line?.readyState < 2 ? line : callRoom(id)), greet = () => ws.send(JSON.stringify(hello())); line = undefined; // 2 and up: closed meanwhile
+    if (ws.readyState === 1) greet(); else ws.onopen = greet;
     ws.onmessage = (e) => {
       if (net.ws !== ws) return;
       const m = JSON.parse(e.data); net.heard = Date.now();

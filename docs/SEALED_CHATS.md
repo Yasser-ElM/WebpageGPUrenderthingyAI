@@ -6,7 +6,7 @@ In a room, your question is locked in your browser and opened on the computer th
 1. **A helping computer hands out open padlocks.** When it starts helping, it makes a pair of keys. The public one works like an open padlock: anyone can lock a box with it. The private one opens the box, and it never leaves that browser tab.
 2. **You ask for a computer, without saying what you want to ask.** The matchmaker picks one and tells your page its padlock.
 3. **Your browser locks the question** and sends the box. If that computer drops out, your browser locks it again for the next one.
-4. **The answer comes back in small locked boxes,** one for each piece of a word, numbered in order. A box that was changed, dropped, repeated or moved doesn't open, and your page says so.
+4. **The answer comes back in small locked boxes,** numbered in order. Words that come quickly share a box, at most about 20 boxes a second. A box that was changed, dropped, repeated or moved doesn't open, and your page says so.
 5. **The keys are thrown away.** You get new ones for every question. The helping computer's are gone when it stops helping.
 
 In proper terms: ephemeral-static ECDH on P-256, HKDF-SHA-256, and AES-256-GCM with a random nonce. The direction and box number are authenticated data. The key derivation covers the room id and both public keys.

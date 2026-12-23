@@ -11,6 +11,7 @@
 import { checkChat } from "./lib.js";
 
 const enc = new TextEncoder(), dec = new TextDecoder("utf-8", { fatal: true }), CURVE = { name: "ECDH", namedCurve: "P-256" };
+const SAY_EVERY = 50; // ms
 const QUESTION_BLOCK = 1024, ANSWER_BLOCK = 64, PIECE = 200; // boxes come in steps of these sizes, or their exact length would give words away
 const b64 = (bytes) => { let s = ""; for (const x of bytes) s += String.fromCharCode(x); return btoa(s).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""); };
 const unb64 = (s) => Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
@@ -59,11 +60,16 @@ export async function createHelper({ room, roomKey }) {
       const l = await lanes(me.secret, key, { room, roomKey, asker: key, helper: me.pub }), { messages } = await l.question.open(box);
       if (!checkChat(messages)) throw new Error("Not a chat"); // nobody in between can check this any more
       const put = (value, m) => l.answer.seal(value).then((sealed) => send({ ...m, box: sealed }));
+      // Words that come quickly travel together, at most 20 boxes a second. That is as smooth to read, less work for everyone, and
+      // says less about where each word ends. There is no timer, because browsers slow those down in a tab nobody looks at:
+      // whatever is held back leaves with the next word, or with the end.
+      let held = "", last = -Infinity;
+      const flush = () => { for (let i = 0; i < held.length; i += PIECE) put({ t: held.slice(i, i + PIECE) }, { type: "delta" }); held = ""; };
       return {
         messages,
-        say(text) { for (let i = 0; i < text.length; i += PIECE) put({ t: text.slice(i, i + PIECE) }, { type: "delta" }); },
+        say(text) { held += text; const now = performance.now(); if (now - last >= SAY_EVERY) { last = now; flush(); } },
         /** Says the answer is complete, so the matchmaker can't cut it short unnoticed. */
-        end: (info) => put({ end: true, truncated: info.truncated }, { type: "done", ...info }),
+        end: (info) => { flush(); return put({ end: true, truncated: info.truncated }, { type: "done", ...info }); },
       };
     },
   };

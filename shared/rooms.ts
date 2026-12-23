@@ -163,7 +163,7 @@ export class Room {
   }
   private report(hub: Hub): void {
     if (this.gone || !this.hooks.report) return;
-    const s = this.hub.status(), live: RoomLive = { devices: s.workers.healthy, busy: s.workers.busy, people: s.clients, queued: s.queueDepth, inflight: s.inflight };
+    const live: RoomLive = this.hub.live();
     const key = JSON.stringify([live, hub.metrics.counters, hub.metrics.errorsByCode]);
     if (key === this.lastReport && this.now() - this.lastReportAt < REPORT_EVERY_MS) return;
     this.lastReport = key; this.lastReportAt = this.now();
