@@ -48,3 +48,8 @@ export function checkChat(messages) {
 }
 /** What the model reads. DeepSeek's model card says not to use a system prompt with R1 models. */
 export const forModel = (messages, thinks) => (thinks ? messages : [{ role: "system", content: SYSTEM_PROMPT }, ...messages]).map(({ role, content }) => ({ role, content }));
+
+// The model library keeps a chat in memory, and carries on from there only if the chat so far is exactly what it wrote. The
+// page shows and stores answers tidied up, so `past` pairs the two: what was shown, and what to send for it.
+export const remember = (messages, sent, text) => ({ shown: JSON.stringify([...messages, { role: "assistant", content: splitThinking(text, false, true).answer }]), sent: [...sent, { role: "assistant", content: text }] });
+export const followUp = (messages, past) => (past && JSON.stringify(messages.slice(0, -1)) === past.shown ? [...past.sent, messages.at(-1)] : messages);

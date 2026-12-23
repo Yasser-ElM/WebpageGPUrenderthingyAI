@@ -15,7 +15,7 @@ If a computer leaves, the answer pauses and the text so far is kept. The layers 
 
 **Fast without freezing the screen.** The screen and other apps share the graphics card, which finishes one job before starting the next. `Stage.run` cuts the work into jobs of about 10 ms (50 ms with "Keep this computer smooth" off) and keeps up to four in line, so the card never waits for the browser. `Stage.learn` sizes the jobs from the time between one finishing and the next, which leaves out the browser's own delay. The first version waited after every job and counted that delay as work, so jobs shrank to one layer each and stayed there.
 
-**Two ways to multiply.** Nearly all the time goes on weights x numbers. `float` uses exact numbers. `int` rounds the numbers to 8 bits first and multiplies them 4 at a time. `Stage.tune` times both with real weights while loading and keeps the faster. `?math=float` or `?math=int` picks one. Chat memory is kept as 16-bit numbers.
+**Two ways to multiply.** Nearly all the time goes on weights x numbers. `float` uses exact numbers. `int` rounds the numbers to 8 bits first and multiplies them 4 at a time. `Stage.tune` times both with real weights while loading and keeps the faster. `?math=float` or `?math=int` picks one. Chat memory is kept as 16-bit numbers. Weights are stored with 64 rows side by side, which is what makes reading them fast (`Stage.arrange`), and a prompt is read 8 words at a time. Numbers from a real graphics card: `SPEED.md`.
 
 **Speed details** under the chat lists each computer's graphics card, its measured speed and its time per word. On Windows, Chrome ignores a page's request for the fast graphics card, so a laptop may use the slow built-in one until you change it in Windows Settings, System, Display, Graphics.
 
@@ -71,7 +71,7 @@ Check it: `npm run dev`, then `node scripts/split-room-check.mjs <SmolLM2-135M-I
 - `?delay=20&mbps=20` on both ends pretends the connection is slower. `?gb=0.09` pretends to have that much graphics memory. `?full` sends 32-bit numbers. `?math=` picks a way to multiply. `?exact` always picks the likeliest word.
 
 ## What was checked (2026-12-22)
-All of this ran in Chromium with SwiftShader, which runs the real WebGPU code on the **processor**. So the speeds say nothing about real graphics cards. Yasser has run it on a home PC, downloading from Hugging Face, and it answered, but at 0.4 word pieces a second. The speed fixes above came after that and have not been tried on a real graphics card yet.
+All of this ran in Chromium with SwiftShader, which runs the real WebGPU code on the **processor**. So the speeds say nothing about real graphics cards. Yasser has run it on a home PC, downloading from Hugging Face, and it answered, but at 0.4 word pieces a second. The maths has been timed on his card since, see `SPEED.md`.
 
 | Check | Result |
 |---|---|

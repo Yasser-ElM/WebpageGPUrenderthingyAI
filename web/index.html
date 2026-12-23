@@ -275,7 +275,7 @@ async function answerHere(cur) {
     }
     if (cur.stopped) return finish("Stopped", { cancelled: true });
     show(cur);
-    const r = await engine.generate(cur.model, forModel(history, cur.model.thinks), cur.model.maxOutputTokens ?? LOCAL.tokens, (t) => { cur.text += t; show(cur); }, () => cur.stopped, cur);
+    const r = await engine.generate(cur.model, forModel(history, cur.model.thinks), cur.model.maxOutputTokens ?? LOCAL.tokens, (t) => { cur.text += t; show(cur); }, () => cur.stopped, cur, true);
     finish(doneNote({ ...r, cancelled: cur.stopped }), { ...r, cancelled: cur.stopped });
   } catch (err) { await engine.unload(); fail(err?.message ?? String(err)); }
 }

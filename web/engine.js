@@ -1,10 +1,11 @@
+import { followUp, remember } from "/lib.js";
 // Runs a model in this tab with WebLLM. Used for chats on this computer and for sharing with a room.
 // The file is fixed by version and by fingerprint: if the CDN ever sends anything else, the browser refuses it.
 // To update, change both. Fingerprint: `npm pack` that version, then openssl dgst -sha384 -binary package/lib/index.js | base64
 const WEBLLM = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/lib/index.js";
 const FINGERPRINT = "sha384-Ref84b4rj3w459Bs/OGwaU2/d/XWiolN9Bp7MM/4sEPtBCVvkEGEHGmJ5NbiNj/A";
 export const mock = new URLSearchParams(location.search).has("mock"); // ?mock=1: try the site without loading a model
-let lib, engine, loaded, running, turn = Promise.resolve();
+let lib, engine, loaded, running, past, turn = Promise.resolve(); // past: the chat the model still has in memory
 
 /** Fetched once, even if two parts of the page ask at the same moment. After a failure the next one tries again. */
 export const library = () => (lib ??= fetchLibrary().catch((err) => { lib = undefined; throw err; }));
@@ -36,31 +37,36 @@ export async function load(model, onProgress) {
   catch (err) { throw new Error(`${err?.message ?? err}${model.tier === "small" ? "" : " This model may be too big for this device, so try a smaller one."}`); }
   loaded = model.id;
 }
-export async function unload() { const e = engine; engine = loaded = undefined; try { await e?.unload(); } catch { /* already gone */ } }
+export async function unload() { const e = engine; engine = loaded = past = undefined; try { await e?.unload(); } catch { /* already gone */ } }
 /** Stops the answer that was started with this tag, and no other. */
 export function interrupt(tag) { if (running === tag) engine?.interruptGenerate(); }
 
-/** Streams one answer. Returns {truncated, tokensPerSec}. Answers take turns: two matchmakers may each send one. */
-export function generate(model, messages, maxTokens, onText, stopped, tag) {
+/**
+ * Streams one answer. Returns {truncated, tokensPerSec}. Answers take turns: two matchmakers may each send one.
+ * keep: leave the chat in the model's memory, so a follow-up question doesn't make it read everything again. Only for this
+ * person's own chat. Other people's chats are always cleared straight after the answer.
+ */
+export function generate(model, messages, maxTokens, onText, stopped, tag, keep = false) {
   const mine = turn.then(async () => {
     if (stopped()) return { truncated: false, tokensPerSec: 0 };
-    running = tag; try { return await answer(model, messages, maxTokens, onText, stopped); } finally { running = undefined; }
+    running = tag; try { return await answer(model, messages, maxTokens, onText, stopped, keep); } finally { running = undefined; }
   });
   turn = mine.catch(() => {}); return mine;
 }
-async function answer(model, messages, maxTokens, onText, stopped) {
+async function answer(model, messages, maxTokens, onText, stopped, keep) {
   const t0 = performance.now(); let n = 0, truncated = false;
   if (mock) {
     for (const w of ((model.thinks ? "<think> mock thinking </think> " : "") + "This is a mock reply").split(" ")) { if (stopped()) break; await new Promise((r) => setTimeout(r, 100)); n++; onText(w + " "); }
   } else {
-    const stream = await engine.chat.completions.create({ messages, stream: true, max_tokens: maxTokens, temperature: model.thinks ? 0.6 : 0.7, ...(!model.thinks && { extra_body: { enable_thinking: false } }) });
+    const sent = followUp(messages, past); past = undefined; let all = "", whole = false;
+    const stream = await engine.chat.completions.create({ messages: sent, stream: true, max_tokens: maxTokens, temperature: model.thinks ? 0.6 : 0.7, ...(!model.thinks && { extra_body: { enable_thinking: false } }) });
     for await (const c of stream) {
       if (stopped()) break;
-      if (c.choices[0]?.finish_reason === "length") truncated = true;
+      const why = c.choices[0]?.finish_reason; if (why === "length") truncated = true; if (why === "stop") whole = true;
       const text = c.choices[0]?.delta?.content ?? "";
-      if (text) { n++; onText(text); }
+      if (text) { n++; all += text; onText(text); }
     }
-    await engine.resetChat();
+    if (keep && whole && !model.thinks) past = remember(messages, sent, all); else await engine.resetChat(); // thinking isn't kept, so those chats are read afresh
   }
   return { truncated, tokensPerSec: n / Math.max(0.001, (performance.now() - t0) / 1000) };
 }
