@@ -25,22 +25,23 @@ Because live state is in memory, **a deploy or Durable Object restart drops ever
 Log lines are JSON, one event per line: `worker_joined`, `worker_left`, `worker_heartbeat_timeout`, `job_queued`, `job_dispatched`, `job_done`, `job_failover`, `request_failed`, `request_rejected`. They contain ids, models, counts and timings, never prompts, replies or IP addresses. Follow one request with its `job` id.
 
 ## Deploy
-Normal path: merge to `main`. CI (`.github/workflows/ci.yml`) runs typecheck, unit tests and a smoke test, then `wrangler deploy`, then calls `/healthz` if the repo variable `SITE_URL` is set.
+Normal path: merge to `main`. Cloudflare Workers Builds, connected to this repo, builds and deploys it. The result shows on the commit as the check "Workers Builds: webpagegpurenderthingyai". Then open `/healthz` to confirm.
+
+GitHub Actions (`.github/workflows/ci.yml`) only runs tests. Cloudflare does not wait for them, so merge only when the pull request's checks are green.
 
 One-time setup:
-1. Cloudflare dashboard > My Profile > API Tokens > Create Token from the "Edit Cloudflare Workers" template. Scope it to this account only.
-2. GitHub repo > Settings > Secrets and variables > Actions: add secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; add variable `SITE_URL` (for example `https://webpagegpurenderthingyai.<subdomain>.workers.dev`).
-3. Optional: Settings > Environments > `production` > Required reviewers, for a manual approval before each deploy.
-4. Runtime secrets live in Cloudflare, not GitHub: `npx wrangler secret put TURNSTILE_SECRET`, `npx wrangler secret put METRICS_TOKEN`, `npx wrangler secret put ADMIN_TOKEN` (any long random text).
+1. Cloudflare dashboard > Workers & Pages > `webpagegpurenderthingyai` > Settings > Builds: connect this GitHub repo with `main` as the production branch (already done). GitHub needs no Cloudflare token.
+2. Recommended: GitHub repo > Settings > Branches: protect `main` and require the "Typecheck and test" and "Self-host image" checks, so code that fails them can't be merged and deployed.
+3. Runtime secrets live in Cloudflare, not GitHub: `npx wrangler secret put TURNSTILE_SECRET`, `npx wrangler secret put METRICS_TOKEN`, `npx wrangler secret put ADMIN_TOKEN` (any long random text).
 
-Manual deploy (only if CI is broken): `npm ci && npm run typecheck && npm test && npx wrangler deploy`.
+Manual deploy (only if Workers Builds is broken): `npm ci && npm run typecheck && npm test && npx wrangler deploy`.
 
 ## Rollback
 Symptom after a deploy: `/healthz` fails, error rate on `/status` climbs, or donors cannot register.
 1. `npx wrangler deployments list` to find the last good version id.
 2. `npx wrangler rollback <version-id> --message "rollback: <reason>"`. Takes effect in seconds. Donors and chat tabs reconnect.
 3. Confirm: `/healthz`, then watch `/status` for 5 minutes (healthy donors return, error rate drops).
-4. Revert the bad commit on `main` so CI does not redeploy it, and write a post-mortem (`docs/postmortems/TEMPLATE.md`).
+4. Revert the bad commit on `main` so the next deploy does not bring it back, and write a post-mortem (`docs/postmortems/TEMPLATE.md`).
 
 Limits: rollback restores code and config. It does not undo a Durable Object migration (`migrations` in `wrangler.jsonc`), so never ship a migration and a risky code change together. Secrets are not versioned: keep the previous Turnstile secret until the new one is verified.
 
@@ -69,7 +70,7 @@ Start with `/healthz` and `/api/status`, then pick the row that matches.
 1. `rate_limited` is the limits working: per IP and room 12 requests/min, 2 in flight, 6 chat tabs, 4 donor tabs (more in locked rooms). No action needed unless it hurts legitimate users behind shared IPs.
 2. Block at the edge: Cloudflare dashboard > Security > WAF > custom rule (IP, ASN or country) with action Block, or a rate-limiting rule on `/ws`.
 3. Turnstile not enforced? `curl /api/config`: `turnstileSiteKey` should not be null in production.
-4. Kill switch: `npx wrangler delete` removes the Worker entirely (redeploy later with CI). Less drastic: roll back to a version, or add a WAF rule that blocks `/ws`.
+4. Kill switch: `npx wrangler delete` removes the Worker entirely (redeploy later by hand, see Deploy). Less drastic: roll back to a version, or add a WAF rule that blocks `/ws`.
 
 **E. Memory or CPU concerns in the Durable Object**
 Rate limiter maps are swept every 5 s; queue is capped. Each room has its own. If `clients_connected` is very large, check for connection leaks: `worker_left` and `job_done` logs should keep pace with joins. A restart (deploy) drops every connection.

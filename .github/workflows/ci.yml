@@ -1,4 +1,6 @@
-name: CI/CD
+# Tests only. Cloudflare deploys main by itself (Workers Builds, connected to this repo in its dashboard),
+# so no Cloudflare token is needed here. See docs/RUNBOOK.md.
+name: CI
 
 on:
   push:
@@ -44,38 +46,3 @@ jobs:
           curl -fsS -X POST -H 'content-type: application/json' -d '{"name":"ci"}' http://127.0.0.1:8080/api/rooms | jq -e .id
       - if: failure()
         run: docker compose logs
-
-  deploy:
-    name: Deploy to Cloudflare
-    needs: [test, docker]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # Only one deploy at a time, and never cancel one half-way.
-    concurrency:
-      group: deploy-production
-      cancel-in-progress: false
-    environment: production   # add required reviewers on this environment for a manual approval gate
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: wrangler deploy
-        run: npx wrangler deploy
-        env:
-          # Repo secrets (Settings > Secrets and variables > Actions). Never commit these.
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Post-deploy health check
-        if: vars.SITE_URL != ''
-        run: |
-          for i in 1 2 3 4 5; do
-            if curl -fsS "$SITE_URL/healthz"; then echo; exit 0; fi
-            sleep 5
-          done
-          echo "health check failed after deploy: see docs/RUNBOOK.md#rollback" && exit 1
-        env:
-          SITE_URL: ${{ vars.SITE_URL }}
