@@ -7,7 +7,8 @@ import { GGML } from "./gguf.js";
 
 export const WORDS = { q4: 5, q8: 9 };
 export const gpuFormat = (type) => (["Q4_0", "Q4_1", "Q4_K"].includes(GGML[type]?.name) ? "q4" : "q8");
-export const gpuBytes = (t) => ((t.cols * t.rows) / 32) * WORDS[gpuFormat(t.type)] * 4;
+/** Rows are stored 64 at a time, see Stage.arrange. */
+export const gpuBytes = (t) => ((t.cols * Math.ceil(t.rows / 64) * 64) / 32) * WORDS[gpuFormat(t.type)] * 4;
 
 const f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
 export function fromHalf(h) {
