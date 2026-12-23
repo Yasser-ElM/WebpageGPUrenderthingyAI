@@ -87,7 +87,7 @@ Each room is its own Durable Object, holding its WebSockets in memory, and one m
 - If a helping computer drops, errors or goes silent, the request is retried once on a different one (a partial answer is discarded and restarted).
 - A computer whose tab went to sleep is shown as "Paused, tab went to sleep" and gets no chats until it wakes up.
 
-## Honest limitations
+## Limitations
 - Helping computers are untrusted. The one that answers can read the chat or return junk. Never send sensitive data.
 - Sealing protects chats on the way, but the page that does it comes from the site, so you still trust whoever runs it. In open rooms a dishonest site could swap keys. See `docs/SEALED_CHATS.md`.
 - Rate limiting is per IP and room, in memory. Shared IPs (schools, VPNs) share a limit.
