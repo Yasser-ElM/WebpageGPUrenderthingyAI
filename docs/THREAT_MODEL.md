@@ -6,13 +6,13 @@ Scope: the coordinator (Worker + Durable Objects, or the Node server when self-h
 1. Donors' devices, GPU time and privacy (their IP is visible to the coordinator).
 2. Chat users' prompts and answers (read by a stranger's browser by design, sealed from everyone else).
 3. Availability of the coordinator, and the owner's Cloudflare free-plan quota and account.
-4. Secrets: `TURNSTILE_SECRET`, `METRICS_TOKEN`, `ADMIN_TOKEN`, `CLOUDFLARE_API_TOKEN`, and room codes and owner keys.
+4. Secrets: `TURNSTILE_SECRET`, `METRICS_TOKEN`, `ADMIN_TOKEN`, and room codes and owner keys.
 
 ## Trust boundaries
 ```
 chat tab (untrusted) --WS--> coordinator (trusted for routing and limits, not with chats) --WS--> donor tab (untrusted)
 anyone on the internet ---> /api/status, /healthz, /metrics, static pages
-GitHub Actions (trusted, holds deploy token) ---> Cloudflare
+GitHub main branch (trusted) ---> Cloudflare Workers Builds (holds the deploy token) ---> live site
 ```
 Nothing in the browser is trusted: both a chat tab and a donor tab can be replaced by a hand-written WebSocket client. All limits are therefore enforced in the coordinator.
 
@@ -29,7 +29,7 @@ Nothing in the browser is trusted: both a chat tab and a donor tab can be replac
 | T8 | **CORS and data exposure on ops endpoints** | `/api/status` is public by design, aggregate counts only, `access-control-allow-origin: *`, no IPs, prompts or ids. `/metrics` requires a bearer token when `METRICS_TOKEN` is set. `/api/config` and static assets use the default same-origin policy. | If `METRICS_TOKEN` is not set, `/metrics` is public (same data class as `/api/status`). Counts could reveal usage patterns; accepted. |
 | T9 | **XSS via model output or error text** | `textContent` only. `_headers` adds `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`. Status page renders only server-defined labels. A Content-Security-Policy stops scripts from other sites, plugins, and other sites framing the pages. The WebLLM library is checked against a SHA-384 fingerprint before it runs. | The policy still allows inline scripts, because every page has one, so it would not stop code injected into the page itself. |
 | T10 | **Supply chain** | WebLLM pinned to an exact version; `package-lock.json` committed; CI uses `npm ci`. WebLLM is refused if the CDN sends anything but the expected file. | Dependabot / `npm audit` not enforced in CI. |
-| T11 | **Secret leakage** | Deploy token and Turnstile secret exist only in GitHub / Cloudflare secret stores; `.dev.vars` is git-ignored; workflow requests `contents: read` only; logs never contain prompts, replies (not even sealed), tokens or IPs (redaction tested). | Any collaborator with write access can alter the workflow and read repo secrets: restrict branch protection and use the `production` environment with required reviewers. |
+| T11 | **Secret leakage** | The deploy token and Turnstile secret exist only in Cloudflare, and GitHub Actions has no deploy secrets; `.dev.vars` is git-ignored; workflow requests `contents: read` only; logs never contain prompts, replies (not even sealed), tokens or IPs (redaction tested). | Anyone who can push to `main` can change the live site: turn on branch protection. |
 | T12 | **Input validation gaps** | `checkChat` (donor's page) and every message field (coordinator) checked for type and size; unknown `type` values ignored or closed; unknown models rejected. Tested in `shared/hub.test.ts`, `shared/ops.test.ts` and `server/src/web.test.ts`. | No fuzzing yet. Unicode edge cases (zero-width, very long single tokens) pass validation. |
 | T13 | **Abuse of the service to generate illegal content** | Fixed system prompt, small models, output cap, privacy page, WAF blocking as a response. | No content moderation, no abuse report channel yet (add a contact email to `web/privacy.html`). |
 | T14 | **Stranger gets into a locked room** | The code is checked before anyone can chat, help or see who is inside. About 59 random bits, with 10 wrong tries per IP and room in 10 minutes, checked one at a time so parallel guesses don't slip through. Getting a new code disconnects everyone. | The code is shared by everyone, so a leaked code works until it is changed, and one person cannot be removed alone. |

@@ -12,7 +12,7 @@
 - [ ] **Content risk.** People who add their computer may see offensive prompts. Decide if you want a prompt filter before launch.
 - [ ] **Browser coverage.** WebGPU works in recent desktop Chrome/Edge. Safari and Firefox are limited. Phones and tablets are turned away on purpose.
 - [ ] **Measure.** Record tokens/sec per device for your resume demo.
-- [ ] **CI/CD secrets.** Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub repo secrets and `SITE_URL` as a repo variable (see `docs/RUNBOOK.md`). Turn on branch protection for `main`.
+- [ ] **Branch protection.** Require passing tests before anything merges to `main`, because Cloudflare deploys every push to it (see `docs/RUNBOOK.md`).
 - [ ] **Metrics token.** `npx wrangler secret put METRICS_TOKEN` so `/metrics` is not public.
 - [ ] **Uptime monitor** on `/healthz` (free options exist) and a look at `/status` after launch.
 - [ ] **Run the runbook once**: do a rollback with `wrangler rollback` before you need it.

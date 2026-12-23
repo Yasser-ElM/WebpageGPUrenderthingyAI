@@ -116,7 +116,8 @@ The site suggests one from the memory the browser reports, and people can choose
 ## Operations
 | What | Where |
 |---|---|
-| CI/CD | `.github/workflows/ci.yml`: typecheck, tests and smoke test on every push and PR; `wrangler deploy` on `main` using repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` (never committed), then a `/healthz` check |
+| Tests (CI) | `.github/workflows/ci.yml`: typecheck, tests, smoke test and self-host image check on every PR and every push to `main` |
+| Deploys | Cloudflare Workers Builds, connected to this repo: every push to `main` goes live, and pull requests get a preview. No Cloudflare token is stored in GitHub |
 | Status page | `/status` (rooms, computers helping, queue, error rate, latency percentiles) |
 | Endpoints | `/healthz` (liveness/readiness), `/api/status` (JSON), `/metrics` (Prometheus text; set the `METRICS_TOKEN` secret to require a bearer token) |
 | Logs | One JSON object per event (`job_done`, `job_failover`, `worker_left` ...), viewable with `npx wrangler tail` or Cloudflare Workers Logs |
@@ -135,7 +136,7 @@ From `npm run loadtest` (real coordinator code over real WebSockets; donors are 
 Only numbers measured by the load test in this repo (simulated donors on one machine, so say "load-tested" and not "in production").
 - Built a peer-powered AI chat site on Cloudflare Workers and Durable Objects: people join public or code-locked rooms, their browser tabs run open LLMs with WebGPU, and a WebSocket coordinator per room load-balances requests across them with queueing, heartbeat health checks and automatic failover.
 - Load-tested the coordinator with 120 concurrent WebSocket clients: 100% success on 500 steady-state requests with 1 ms median routing overhead, and 400/400 successful requests while 30% of donors were killed mid-run; the chaos test exposed a failover bug (5/400 lost) that I fixed and documented in a post-mortem.
-- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI/CD (typecheck, 49 tests, smoke test, `wrangler deploy` with repo-secret credentials), plus a runbook with rollback and outage playbooks.
+- Added observability and delivery: Prometheus `/metrics`, JSON structured logs, live status page, GitHub Actions CI (typecheck, unit tests, smoke test), automatic Cloudflare deploys from `main`, plus a runbook with rollback and outage playbooks.
 - Hardened the public endpoint and wrote a threat model: per-IP and per-connection rate limits (192 of 200 abusive requests blocked while legitimate traffic stayed at 100%), input validation, Turnstile, Origin checks, output caps and strict plain-text rendering.
 
 ## What you still need to do
